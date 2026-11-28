@@ -329,11 +329,11 @@ export function isJsonFromArgs(args: unknown): boolean | undefined {
   return undefined;
 }
 
-export function withGlobalFlags<T extends { safeExtend?: (shape: Record<string, z.ZodTypeAny>) => unknown; extend?: (shape: Record<string, z.ZodTypeAny>) => unknown }>(schema: T): T {
+export function withGlobalFlags<T extends { safeExtend?: (shape: Record<string, z.ZodType>) => unknown; extend?: (shape: Record<string, z.ZodType>) => unknown }>(schema: T): T {
   const extender = schema as {
-    shape?: Record<string, z.ZodTypeAny>;
-    safeExtend?: (shape: Record<string, z.ZodTypeAny>) => unknown;
-    extend?: (shape: Record<string, z.ZodTypeAny>) => unknown;
+    shape?: Record<string, z.ZodType>;
+    safeExtend?: (shape: Record<string, z.ZodType>) => unknown;
+    extend?: (shape: Record<string, z.ZodType>) => unknown;
   };
   if (!schema) return schema;
 

@@ -28,7 +28,7 @@ describe("createCommandRegistry global flags enrichment", () => {
       execute: async () => ({}),
     } as unknown as CLICommand;
     const registry = createCommandRegistry([cmd]);
-    const schema = registry.get("refined")!.inputSchema as z.ZodTypeAny;
+    const schema = registry.get("refined")!.inputSchema as z.ZodType;
     expect(Object.keys((schema as any).shape)).toEqual(["target", "json", "human"]);
     expect(schema.safeParse({ target: "x", json: "y" }).success).toBe(true);
     expect(schema.safeParse({ target: "x", json: true }).success).toBe(false);
