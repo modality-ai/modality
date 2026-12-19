@@ -76,3 +76,35 @@ describe("HonoMcpMiddleware", () => {
     );
   });
 });
+
+describe("HonoMcpMiddleware handler() without initHono", () => {
+  it("honors config.mcpPath when mounted directly", async () => {
+    const { Hono } = await import("hono");
+    const app = new Hono();
+    const mcp = new FastHonoMcp({ name: "t", version: "1", mcpPath: "/api/mcp" });
+    app.use("/api/mcp", mcp.handler());
+
+    const res = await app.request("/api/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/list",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('"tools":[]');
+  });
+});

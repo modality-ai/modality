@@ -20,11 +20,17 @@
  *   app.use('/mcp', mcpMiddleware);
  *   app.use('/mcp/*', mcpMiddleware);
  *
+ * Protocol eras (dual-era server):
+ * - Modern (2026-07-28): stateless; version + client capabilities ride in each
+ *   request's `_meta`, mirrored into MCP-Protocol-Version / Mcp-Method / Mcp-Name
+ *   headers. No initialize, no sessions. See ./mcp-protocol.ts
+ * - Legacy (2024-11-05 .. 2025-11-25): initialize handshake + Mcp-Session-Id.
+ *
  * https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema
- * https://modelcontextprotocol.io/specification/2025-11-25/schema
+ * https://modelcontextprotocol.io/specification/2026-07-28/schema
  */
 
-import type { MiddlewareHandler, Hono } from "hono";
+import type { MiddlewareHandler, Hono, Context } from "hono";
 import { JSONRPCManager, getLoggerInstance } from "modality-kit";
 import { ModalityFastMCP } from "./util_mcp_tools_converter";
 import { createMcpConnectionDemoHandler } from "./util_mcp_connection_demo";
@@ -37,6 +43,14 @@ import {
 } from "./sse-wrapper";
 import { McpSessionManager } from "./McpSessionManager";
 import { handleToolCall } from "./handlers/tools-call-handler";
+import {
+  MODERN_PROTOCOL_VERSIONS,
+  negotiateLegacyVersion,
+  isModernRequest,
+  validateModernRequest,
+  decorateModernResult,
+  type HeaderGetter,
+} from "./mcp-protocol";
 
 export interface FastHonoMcpConfig extends Record<string, unknown> {
   name: string;
@@ -44,11 +58,14 @@ export interface FastHonoMcpConfig extends Record<string, unknown> {
   mcpPath?: string;
   mcpDemoPath?: string;
   helloWorld?: string;
+  /** 2026-07-28 CacheableResult hint for discover/tools/list/prompts/list (default 0 = always stale) */
+  cacheTtlMs?: number;
+  /** 2026-07-28 CacheableResult scope (default "private") */
+  cacheScope?: "public" | "private";
 }
 
 const defaultMcpPath = "/mcp";
 const defaultMcpDemoPath = "/";
-const defaultMcpSchemaVersion = "2025-11-25";
 
 // Initialize FastMCP instance for internal use (NO SERVER)
 
@@ -61,6 +78,7 @@ export class FastHonoMcp extends ModalityFastMCP {
   constructor(config: FastHonoMcpConfig) {
     super();
     this.config = config;
+    this.mcpPath = config.mcpPath ?? defaultMcpPath;
   }
 
   initHono(app: Hono): this {
@@ -124,10 +142,65 @@ export class FastHonoMcp extends ModalityFastMCP {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "POST, OPTIONS, DELETE",
       "Access-Control-Allow-Headers":
-        "content-type,mcp-protocol-version,mcp-session-id",
+        "content-type,mcp-protocol-version,mcp-session-id,mcp-method,mcp-name",
       "Access-Control-Expose-Headers": "mcp-session-id",
       "Access-Control-Max-Age": "86400",
     };
+  }
+
+  /**
+   * Serve a modern (2026-07-28+) request statelessly:
+   * validate headers/version/method, dispatch, decorate the result.
+   */
+  private async handleModernRequest(
+    c: Context,
+    requestData: Record<string, any>,
+    getHeader: HeaderGetter,
+    corsHeaders: Record<string, string>
+  ): Promise<Response> {
+    const error = validateModernRequest(requestData, getHeader);
+    if (error) {
+      return c.json(
+        {
+          jsonrpc: "2.0",
+          id: requestData?.id ?? null,
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.data !== undefined && { data: error.data }),
+          },
+        },
+        error.status
+      );
+    }
+
+    const method: string = requestData.method;
+    const jsonrpc = createJsonRpcManager(this);
+
+    // Notification: accept, no response body
+    if (requestData.id === undefined) {
+      await jsonrpc.validateMessage(requestData);
+      return c.body(null, 202);
+    }
+
+    const resultOptions = {
+      serverInfo: { name: this.config.name, version: this.config.version },
+      ttlMs: this.config.cacheTtlMs ?? 0,
+      cacheScope: this.config.cacheScope ?? "private",
+    } as const;
+
+    return createSSEStream(async (writer: SSEStreamWriter) => {
+      const response = await jsonrpc.validateMessage(requestData);
+      if (response && response.result !== undefined) {
+        response.result = decorateModernResult(
+          method,
+          response.result,
+          resultOptions
+        );
+      }
+      await writer.send(response);
+      await writer.close();
+    }, corsHeaders);
   }
 
   handler(): MiddlewareHandler {
@@ -170,11 +243,24 @@ export class FastHonoMcp extends ModalityFastMCP {
 
         // Handle main MCP endpoint
         if (c.req.method === "POST" && url.pathname === this.mcpPath) {
+          const requestData = await c.req.json<Record<string, any>>();
+          const getHeader: HeaderGetter = (name) => c.req.header(name);
+
+          // 2026-07-28+: stateless, no session
+          if (isModernRequest(requestData, getHeader)) {
+            return this.handleModernRequest(
+              c,
+              requestData,
+              getHeader,
+              corsHeaders
+            );
+          }
+
+          // Legacy (initialize-based) clients: session per connection
           const requestSessionId = c.req.header("mcp-session-id");
           const sessionId = this.ensureSession(requestSessionId);
           c.header("mcp-session-id", sessionId);
 
-          const requestData = await c.req.json<Record<string, any>>();
           const requestProtocolVersion = requestData?.params?.protocolVersion;
           this.logger.info("MCP Middleware Received Body", {
             requestData,
@@ -238,7 +324,7 @@ class HonoJSONRPCManager extends JSONRPCManager<any> {
 
 function createJsonRpcManager(
   middleware: FastHonoMcp,
-  sessionId: string
+  sessionId?: string
 ): HonoJSONRPCManager {
   const mcpTools = middleware.getTools();
   const mcpPrompts = middleware.getPrompts();
@@ -256,10 +342,11 @@ function createJsonRpcManager(
         throw new Error("Missing required parameter: protocolVersion");
       }
 
-      // Get protocol version from session or use default
-      const session = middleware.sessions.get(sessionId);
-      const responseProtocolVersion =
-        session?.protocolVersion || defaultMcpSchemaVersion;
+      // Legacy negotiation: echo a supported legacy version, else newest legacy
+      const session = sessionId ? middleware.sessions.get(sessionId) : undefined;
+      const responseProtocolVersion = negotiateLegacyVersion(
+        session?.protocolVersion ?? params.protocolVersion
+      );
 
       // Return valid InitializeResult
       return {
@@ -273,6 +360,20 @@ function createJsonRpcManager(
         serverInfo: {
           name: middleware.config.name,
           version: middleware.config.version,
+        },
+      };
+    },
+  });
+
+  // server/discover - required in 2026-07-28; advertises modern versions only
+  jsonrpc.registerMethod("server/discover", {
+    handler() {
+      return {
+        supportedVersions: [...MODERN_PROTOCOL_VERSIONS],
+        capabilities: {
+          tools: {},
+          ...(mcpPrompts.length > 0 && { prompts: {} }),
+          completions: {},
         },
       };
     },

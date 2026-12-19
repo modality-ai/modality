@@ -10,6 +10,14 @@
 
 import { SimpleCache } from "modality-kit";
 import {
+  LATEST_PROTOCOL_VERSION,
+  DEFAULT_LEGACY_PROTOCOL_VERSION,
+  META_PROTOCOL_VERSION,
+  META_CLIENT_CAPABILITIES,
+  META_CLIENT_INFO,
+  ERROR_CODES,
+} from "./mcp-protocol";
+import {
   getStoredOAuthToken,
   clearStoredOAuthTokens,
 } from "./utils/oauth-token-store";
@@ -243,23 +251,114 @@ function wrapAsSSE(body: string): string {
 // TOOL PREFETCH HELPERS
 // ============================================
 
-function parseToolsFromBody(body: string): any[] | null {
+/** Parse a JSON-RPC message from a JSON or SSE body */
+function parseJsonRpcFromBody(body: string): any | null {
   try {
-    const parsed = JSON.parse(body);
-    if (parsed?.result?.tools) return parsed.result.tools;
+    return JSON.parse(body);
   } catch {
     // Try SSE format
-    const lines = body.split("\n");
-    for (const line of lines) {
+    for (const line of body.split("\n")) {
       if (line.startsWith("data: ")) {
         try {
-          const parsed = JSON.parse(line.substring(6));
-          if (parsed?.result?.tools) return parsed.result.tools;
+          return JSON.parse(line.substring(6));
         } catch {}
       }
     }
   }
   return null;
+}
+
+function parseToolsFromBody(body: string): any[] | null {
+  return parseJsonRpcFromBody(body)?.result?.tools ?? null;
+}
+
+const PROXY_CLIENT_INFO = { name: "mcp-proxy", version: "1.0" };
+
+/** Errors that only a 2026-07-28+ server returns: never fall back to initialize on these */
+const MODERN_ERROR_CODES: ReadonlySet<number> = new Set([
+  ERROR_CODES.HEADER_MISMATCH,
+  ERROR_CODES.MISSING_REQUIRED_CLIENT_CAPABILITY,
+  ERROR_CODES.UNSUPPORTED_PROTOCOL_VERSION,
+]);
+
+/**
+ * 2026-07-28 stateless tools/list. Returns null when the server is legacy
+ * (no tools and no recognized modern error), so the caller falls back to initialize.
+ * https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility
+ */
+async function fetchToolsModern(
+  serverUrl: string,
+  headers: Record<string, string>
+): Promise<{ response: Response; body: string } | null> {
+  const response = await fetch(serverUrl, {
+    method: "POST",
+    headers: {
+      ...headers,
+      "MCP-Protocol-Version": LATEST_PROTOCOL_VERSION,
+      "Mcp-Method": "tools/list",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {
+        _meta: {
+          [META_PROTOCOL_VERSION]: LATEST_PROTOCOL_VERSION,
+          [META_CLIENT_CAPABILITIES]: {},
+          [META_CLIENT_INFO]: PROXY_CLIENT_INFO,
+        },
+      },
+    }),
+  });
+  const body = await response.text();
+  if (response.ok && parseToolsFromBody(body) !== null) {
+    return { response, body };
+  }
+  const errorCode = parseJsonRpcFromBody(body)?.error?.code;
+  if (MODERN_ERROR_CODES.has(errorCode)) {
+    return { response, body };
+  }
+  return null;
+}
+
+/** Legacy (<= 2025-11-25) tools/list: initialize handshake, then tools/list in that session */
+async function fetchToolsLegacy(
+  mcpName: string,
+  serverUrl: string,
+  headers: Record<string, string>
+): Promise<{ response: Response; body: string } | null> {
+  const legacyHeaders = { ...headers };
+  const initResponse = await fetch(serverUrl, {
+    method: "POST",
+    headers: legacyHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: DEFAULT_LEGACY_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: PROXY_CLIENT_INFO,
+      },
+    }),
+  });
+
+  if (!initResponse.ok) {
+    console.warn(`[MCP-PROXY] Initialize failed for ${mcpName} — status: ${initResponse.status}`);
+    return null;
+  }
+
+  const sessionId = initResponse.headers.get("mcp-session-id");
+  if (sessionId) {
+    legacyHeaders["mcp-session-id"] = sessionId;
+  }
+
+  const response = await fetch(serverUrl, {
+    method: "POST",
+    headers: legacyHeaders,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+  });
+  return { response, body: await response.text() };
 }
 
 async function prefetchAndCacheTools(
@@ -285,40 +384,15 @@ async function prefetchAndCacheTools(
       headers.authorization = `Bearer ${storedToken}`;
     }
 
-    // Step 1: initialize session (required by MCP protocol before tools/list)
-    const initResponse = await fetch(serverUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2024-11-05",
-          capabilities: {},
-          clientInfo: { name: "mcp-proxy", version: "1.0" },
-        },
-      }),
-    });
-
-    if (!initResponse.ok) {
-      console.warn(`[MCP-PROXY] Initialize failed for ${mcpName} — status: ${initResponse.status}`);
+    // Try modern (stateless) first; fall back to initialize for legacy servers
+    const fetched =
+      (await fetchToolsModern(serverUrl, headers)) ??
+      (await fetchToolsLegacy(mcpName, serverUrl, headers));
+    if (!fetched) {
       return { tools: null, fromCache: false };
     }
 
-    const sessionId = initResponse.headers.get("mcp-session-id");
-    if (sessionId) {
-      headers["mcp-session-id"] = sessionId;
-    }
-
-    // Step 2: fetch tools/list
-    const response = await fetch(serverUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-    });
-
-    const body = await response.text();
+    const { response, body } = fetched;
     const tools = parseToolsFromBody(body);
 
     if (response.ok && tools !== null) {
@@ -451,7 +525,7 @@ export const mcpProxyHandler =
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS, DELETE",
           "Access-Control-Allow-Headers":
-            "Content-Type, Accept, mcp-session-id, mcp-protocol-version, Authorization",
+            "Content-Type, Accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, Authorization",
           "Access-Control-Expose-Headers":
             "mcp-session-id, mcp-protocol-version",
         },
@@ -648,10 +722,12 @@ export const mcpProxyHandler =
           Accept: "application/json, text/event-stream",
         };
 
-        // Forward MCP-specific headers
+        // Forward MCP-specific headers (incl. 2026-07-28 Mcp-Method / Mcp-Name)
         const headersToForward = [
           "mcp-session-id",
           "mcp-protocol-version",
+          "mcp-method",
+          "mcp-name",
           "authorization",
         ];
         for (const header of headersToForward) {
@@ -663,6 +739,12 @@ export const mcpProxyHandler =
             );
           }
         }
+        // 2026-07-28 custom headers mirrored from tool params (x-mcp-header)
+        incomingHeaders.forEach((value: string, key: string) => {
+          if (key.toLowerCase().startsWith("mcp-param-")) {
+            upstreamHeaders[key.toLowerCase()] = value;
+          }
+        });
 
         // Auto-inject stored OAuth token if no Authorization header present
         if (!upstreamHeaders.authorization) {
