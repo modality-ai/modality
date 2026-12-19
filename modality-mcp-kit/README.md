@@ -144,6 +144,37 @@ What the spec requires of your server:
 - Check that the token was issued **for this server**. Its audience (`aud`) must be your MCP URL. Never accept a token that was meant for another service.
 - If the token is valid but missing a scope, answer `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"`. The client can then ask the user for more access.
 
+### Simple API key
+
+For personal or internal servers, a fixed API key is enough. Hono's built-in `bearerAuth` handles it:
+
+```typescript
+import { Hono } from "hono";
+import { bearerAuth } from "hono/bearer-auth";
+import { FastHonoMcp } from "modality-mcp-kit";
+
+const app = new Hono();
+
+app.use("/mcp", (c, next) =>
+  c.req.method === "OPTIONS"
+    ? next() // let CORS preflight through
+    : bearerAuth({ token: process.env.MCP_API_KEY! })(c, next)
+);
+
+new FastHonoMcp({ name: "my-mcp-server", version: "1.0.0" }).initHono(app);
+```
+
+Clients send the key as a header. For example, in Claude Code:
+
+```bash
+claude mcp add --transport http my-server https://mcp.example.com/mcp \
+  --header "Authorization: Bearer $MCP_API_KEY"
+```
+
+`token` also accepts an array of keys. For your own check, such as a database lookup, use `verifyToken: async (token, c) => boolean` instead.
+
+An API key is not part of MCP's authorization flow, so clients cannot discover how to log in on their own. Each user has to set the header by hand. Use OAuth for servers that other people connect to.
+
 ### Proxying OAuth-protected servers
 
 `mcpProxyHandler` adds a stored access token to each upstream request as `Authorization: Bearer …`, unless the client already sent its own `Authorization` header. Tokens are read from `~/.cache/counter/<sha1(serverUrl)[:12]>.json`, in the shape `{ "tokens": { "access_token": "…" } }`.
