@@ -174,7 +174,7 @@ export class FastHonoMcp extends ModalityFastMCP {
           const sessionId = this.ensureSession(requestSessionId);
           c.header("mcp-session-id", sessionId);
 
-          const requestData = await c.req.json();
+          const requestData = await c.req.json<Record<string, any>>();
           const requestProtocolVersion = requestData?.params?.protocolVersion;
           this.logger.info("MCP Middleware Received Body", {
             requestData,

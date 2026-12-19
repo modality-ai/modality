@@ -79,7 +79,4 @@ FastMCP-compatible implementation with `addTool()` and `getTools()` methods.
 - **GitHub**: https://github.com/react-atomic/modality
 - **NPM**: https://www.npmjs.com/package/modality-mcp-kit
 
-## License
-
-MIT
 

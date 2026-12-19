@@ -22,18 +22,19 @@
   "author": "Hill <hill@kimo.com>",
   "license": "ISC",
   "peerDependencies": {
-    "hono": "^4.12.27"
+    "hono": "^5.0.3"
   },
   "dependencies": {
-    "@valibot/to-json-schema": "^1.7.1",
-    "effect": "^3.22.0",
-    "modality-kit": "^0.17.12",
-    "sury": "^10.0.4",
-    "xsschema": "0.5.0-beta.6",
+    "@valibot/to-json-schema": "^1.8.1",
+    "effect": "^4.2.1",
+    "modality-kit": "^0.19.0",
+    "sury": "^11.1.0",
+    "xsschema": "1.0.0-beta.15",
     "zod-to-json-schema": "^3.25.2"
   },
   "devDependencies": {
-    "modality-bun-kit": "1.3.14"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "modality-bun-kit": "1.4.4-a"
   },
   "exports": {
     "types": "./dist/types/index.d.ts",
@@ -47,6 +48,7 @@
     "modality-mcp": "./dist/cli.js"
   },
   "scripts": {
+    "po": "bash -lic 'open-yolo --resume po-modality-mcp-kit \"$@\"' _",
     "build": "bun tsc -p ./",
     "build:types": "echo 'Starting build validation...' && bun --version && echo 'Running TypeScript type checking...' && bun tsc --noEmit --strict && echo '✅ Build validation successful - no TypeScript errors found' || (echo '❌ Build failed' && exit 1)",
     "test": "bun build:types && bun test",

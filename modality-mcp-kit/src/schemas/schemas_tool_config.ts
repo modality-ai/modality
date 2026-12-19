@@ -47,7 +47,7 @@ export namespace ToolParameters {
  */
 export interface AITool<
   T extends Record<string, unknown> | undefined = any,
-  TParams extends ToolParameters = z.ZodSchema,
+  TParams extends ToolParameters = z.ZodType,
 > {
   annotations?: {
     streamingHint?: boolean;
@@ -85,7 +85,7 @@ export interface FastMCPTool<
  * @example AITools<{getUserById: z.object({id: z.string()}), createUser: z.object({name: z.string()})}>
  */
 export type AITools<
-  T extends Record<string, ToolParameters> = Record<string, z.ZodSchema>,
+  T extends Record<string, ToolParameters> = Record<string, z.ZodType>,
 > = {
   [K in keyof T]: AITool<any, T[K]>;
 };
