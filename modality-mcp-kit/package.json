@@ -1,5 +1,5 @@
 {
-  "version": "2.1.0",
+  "version": "3.0.0",
   "name": "modality-mcp-kit",
   "repository": {
     "type": "git",
@@ -22,7 +22,7 @@
   "author": "Hill <hill@kimo.com>",
   "license": "ISC",
   "peerDependencies": {
-    "hono": "^5.0.3"
+    "hono": "^5.0.4"
   },
   "dependencies": {
     "@valibot/to-json-schema": "^1.8.1",
