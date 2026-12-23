@@ -582,3 +582,18 @@ describe("inputSchema-driven help", () => {
     expect(s).toContain("Show this help message");
   });
 });
+
+describe("routes in help", () => {
+  const group = makeCmd({ name: "group", summary: "Group", routes: { say: "group-say" } });
+
+  test("human help lists each route word and its target", () => {
+    const text = getHelp({ cliName: "my-cli", commands: [group], command: "group" });
+    expect(text).toContain("Routes:");
+    expect(text).toContain("my-cli group say  → my-cli group-say");
+  });
+
+  test("JSON help carries the routes map", () => {
+    const raw = getHelp({ cliName: "my-cli", commands: [group], command: "group", format: "json" });
+    expect(JSON.parse(raw).command.routes).toEqual({ say: "group-say" });
+  });
+});

@@ -276,6 +276,20 @@ describe("createCommandRegistry.resolve", () => {
     expect(registry.resolve("foo", { prefix: true })).toEqual({ found: true, name: "foobar", command: foobar });
   });
 
+  test("a prefix shared only with the command's own route targets resolves to the command", () => {
+    const project = { ...makeCmd("project"), routes: { config: "project-config" } } as CLICommand;
+    const registry = createCommandRegistry([project, makeCmd("project-config")]);
+    expect(registry.resolve("proj", { prefix: true })).toEqual({ found: true, name: "project", command: project });
+  });
+
+  test("a prefix that also matches a command outside the routes stays ambiguous", () => {
+    const project = { ...makeCmd("project"), routes: { config: "project-config" } } as CLICommand;
+    const registry = createCommandRegistry([project, makeCmd("project-config"), makeCmd("progress")]);
+    const r = registry.resolve("pro", { prefix: true });
+    expect(r.found).toBe(false);
+    if (!r.found) expect(r.candidates.sort()).toEqual(["progress", "project", "project-config"]);
+  });
+
   test("a prefix that matches nothing is unknown", () => {
     const registry = createCommandRegistry([makeCmd("signals")]);
     expect(registry.resolve("zzz", { prefix: true })).toEqual({ found: false, reason: "unknown", candidates: [] });

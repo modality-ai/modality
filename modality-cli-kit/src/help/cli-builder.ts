@@ -148,6 +148,7 @@ export function buildCliFromTools(
       examples: tool.examples,
       usage: tool.usage,
       aliases: tool.aliases,
+      routes: tool.routes,
       positionalKeys: tool.positionalKeys,
       // Merged keyMap (includes skipFields hidden entries) so downstream
       // validation can exclude hidden fields from the schema.

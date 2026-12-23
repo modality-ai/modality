@@ -799,3 +799,91 @@ describe("createCliRunner.run env loading", () => {
     }
   });
 });
+
+describe("createCliRunner.run — routes", () => {
+  /** `group say` routes to `group-say`, `group loop` back to `group`; any other word reaches `group`. */
+  function routedRegistry() {
+    const calls: { command: string; args: unknown }[] = [];
+    const group = {
+      name: "group",
+      description: "A command with routes",
+      inputSchema: z.object({ target: z.string().optional().describe("Target") }),
+      positionalKeys: ["target"],
+      routes: { say: "group-say", loop: "group" },
+      execute: async (args: unknown) => {
+        calls.push({ command: "group", args });
+        return { success: true, message: "group ran" };
+      },
+    } as unknown as CLICommand;
+    const say = {
+      name: "group-say",
+      description: "Say a word",
+      inputSchema: z.object({ word: z.string().describe("Word to say") }),
+      positionalKeys: ["word"],
+      execute: async (args: unknown) => {
+        calls.push({ command: "group-say", args });
+        return { success: true, message: "said" };
+      },
+    } as unknown as CLICommand;
+    return { registry: createCommandRegistry([group, say]), calls };
+  }
+
+  test("a route word dispatches the rest of argv to the target", async () => {
+    const { registry, calls } = routedRegistry();
+    const { code } = await runCapturing({ ...baseOpts(), registry }, ["group", "say", "hello"]);
+    expect(code).toBe(0);
+    expect(calls).toEqual([{ command: "group-say", args: { word: "hello" } }]);
+  });
+
+  test("a non-route word, a flag, or a prototype key still reaches the command itself", async () => {
+    for (const argv of [["group", "other"], ["group", "--target", "say"], ["group", "toString"]]) {
+      const { registry, calls } = routedRegistry();
+      const { code } = await runCapturing({ ...baseOpts(), registry }, argv);
+      expect(code).toBe(0);
+      expect(calls.map((c) => c.command)).toEqual(["group"]);
+    }
+  });
+
+  test("a route back to the same command consumes one word per hop", async () => {
+    const { registry, calls } = routedRegistry();
+    await runCapturing({ ...baseOpts(), registry }, ["group", "loop", "loop", "x"]);
+    expect(calls).toEqual([{ command: "group", args: { target: "x" } }]);
+  });
+
+  test("--help after a route word shows the target's help", async () => {
+    const { registry } = routedRegistry();
+    const { code, logs } = await runCapturing({ ...baseOpts(), registry }, ["group", "say", "--help"]);
+    expect(code).toBe(0);
+    expect(logs.join("\n")).toContain("my-cli group-say");
+  });
+
+  test("aiTool receives the target's name", async () => {
+    const { registry } = routedRegistry();
+    const calls: unknown[] = [];
+    const aiTool = {
+      execute: async (payload: unknown) => {
+        calls.push(payload);
+        return { success: true };
+      },
+    } as unknown as NonNullable<Parameters<typeof createCliRunner>[0]["aiTool"]>;
+    await runCapturing({ ...baseOpts(), registry, aiTool }, ["group", "say", "hi"]);
+    expect(calls).toEqual([{ word: "hi", command: "group-say" }]);
+  });
+
+  test("a route to an unregistered or prefix-only target is reported, not dispatched", async () => {
+    for (const target of ["missing", "group-s"]) {
+      const { registry, calls } = routedRegistry();
+      registry.get("group")!.routes = { bad: target };
+      const { code, errs } = await runCapturing({ ...baseOpts(), registry }, ["group", "bad"]);
+      expect(code).toBe(1);
+      expect(errs.join("\n")).toContain(`points to unknown command "${target}"`);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("the command's help lists its routes", () => {
+    const { registry } = routedRegistry();
+    const cli = createCliRunner({ ...baseOpts(), registry, envFile: false });
+    expect(cli.getHelp("group")).toContain("my-cli group say  → my-cli group-say");
+  });
+});

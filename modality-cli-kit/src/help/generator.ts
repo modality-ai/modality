@@ -245,6 +245,15 @@ function generateCommandHelp(
     out.push("");
   }
 
+  const routes = Object.entries(command.routes ?? {});
+  if (routes.length > 0) {
+    out.push(`${c.header("Routes:")}`);
+    for (const [word, target] of routes) {
+      out.push(`  ${c.cmd(`${cliName} ${command.name} ${word}`)}  ${c.dim(`→ ${cliName} ${target}`)}`);
+    }
+    out.push("");
+  }
+
   // Options — command's own options render first and win over global ones;
   // any global option whose flags are all already documented is skipped
   // (e.g. a schema `json` field vs the global `--json`, or `--help` supplied
@@ -337,6 +346,9 @@ function commandToJSON(
   }
   if (positionals.length > 0) {
     obj.positionals = positionals;
+  }
+  if (cmd.routes && Object.keys(cmd.routes).length > 0) {
+    obj.routes = cmd.routes;
   }
   if (cmd.usage && cmd.usage.length > 0) {
     obj.usage = cmd.usage;

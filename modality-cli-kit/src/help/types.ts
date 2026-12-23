@@ -86,6 +86,12 @@ export interface CLICommand<
 
   /** Alternative command names that map to this tool. */
   aliases?: string[];
+  /**
+   * First-word routes to other commands: `{ config: "project-config" }` makes
+   * `cli project config get po` run `cli project-config get po`. Exact match on
+   * the first token only, so a flag or any later word still reaches this command.
+   */
+  routes?: Record<string, string>;
 
   // create is intentionally unused by the dispatcher: tests inject deps here; execute binds defaults.
   create?(deps: TDeps): (args: TCreateArgs) => Promise<TCreateResult>;

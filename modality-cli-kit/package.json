@@ -1,5 +1,5 @@
 {
-  "version": "0.20.3",
+  "version": "0.21.0",
   "name": "modality-cli-kit",
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "zod": "^4.6.7"
   },
   "dependencies": {
-    "modality-mcp-kit": "^2.1.0"
+    "modality-mcp-kit": "^3.0.0"
   },
   "optionalDependencies": {
     "@modality-counter/core": "^2.12.0"

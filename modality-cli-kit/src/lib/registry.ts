@@ -123,6 +123,9 @@ export function createCommandRegistry(
     for (const alias of resolvedAliases[cmd.name] ?? []) map.set(alias, cmd);
   }
 
+  const routesTo = (cmd: CLICommand, other: CLICommand) =>
+    Object.values(cmd.routes ?? {}).some((target) => map.get(target) === other);
+
   return {
     all: registered,
     aliases: resolvedAliases,
@@ -145,6 +148,13 @@ export function createCommandRegistry(
         return { found: true, name: cmd.name!, command: cmd };
       }
       if (commands.size > 1) {
+        // `proj` matching `project` and its own route target `project-config`
+        // means `project`: the targets share its prefix by naming convention,
+        // so counting them as rivals would break every prefix of a routed command.
+        const parent = [...commands].find((cmd) =>
+          [...commands].every((other) => other === cmd || routesTo(cmd, other)),
+        );
+        if (parent) return { found: true, name: parent.name!, command: parent };
         return { found: false, reason: "ambiguous", candidates: [...commands].map((c) => c.name!) };
       }
       return { found: false, reason: "unknown", candidates: [] };

@@ -332,6 +332,25 @@ createCommandRegistry(commands, { bar: ["b"] });  // `bar`'s own aliases are ign
 
 A command the map does not name keeps its own list, and an empty array (`{ bar: [] }`) deliberately removes a command's aliases.
 
+### Routes (two-word commands)
+
+`routes` maps a word after a command's name to another registered command, which then gets the rest of argv:
+
+```ts
+export const projectCommand: CLICommand = {
+  name: "project",
+  positionalKeys: ["target"],
+  routes: { config: "project-config", delete: "project-delete" },
+  …
+};
+```
+
+`my-cli project config get po` runs `my-cli project-config get po`, including its help, validation and `aiTool` dispatch. Only the first word after `project` is checked, and only as an exact match: `my-cli project other` and `my-cli project --target config` still reach `project`. A route word therefore shadows a positional value of the same spelling; pass that value as a flag instead.
+
+A command prefix shared only with the command's own route targets resolves to the command, so `my-cli proj config` works even though `proj` is also a prefix of `project-config`. Route words themselves are never prefix-matched: `my-cli proj c` passes `c` to `project`.
+
+Routing happens inside the runner, after any argv preprocessing the CLI does itself. A command whose tokens must be rewritten before flag parsing (for example a raw shell command after `---`) still needs that rewrite done before `run()`.
+
 ## Default Commands (`src/defaultCommands/`)
 
 https://github.com/modality-ai/modality/tree/main/modality-cli-kit/src/defaultCommands/commands

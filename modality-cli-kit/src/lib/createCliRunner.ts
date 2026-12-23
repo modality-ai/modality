@@ -507,6 +507,25 @@ export function createCliRunner(options: CliRunnerOptions): CliRunner {
       resolvedName === name ? name : `${name} -> ${resolvedName}`
     );
 
+    // Re-dispatch from `rawArgv` so the target gets the env-format injection
+    // exactly once. Each hop consumes one token, so a route cycle still ends.
+    // `hasOwn`: a word like `toString` must not resolve through the prototype.
+    const word = rest[0];
+    if (word !== undefined && command.routes && Object.hasOwn(command.routes, word)) {
+      const target = command.routes[word]!;
+      trace.step("route", `${resolvedName} ${word} -> ${target}`);
+      // Exact lookup, not the prefix resolve the hop would do: a target that is
+      // only a prefix breaks silently once a sibling command is added, and a
+      // typo would otherwise surface as an unknown command the user never typed.
+      if (!registry.get(target)) {
+        renderError(
+          `Route "${resolvedName} ${word}" points to unknown command "${target}"\n`
+        );
+        return 1;
+      }
+      return dispatch([target, ...rawArgv.slice(2)], trace);
+    }
+
     // A raw-argv command owns its argv, so hand it the tokens the user actually
     // typed — `rawArgv`, not `argv`, since an env-injected `--json` would
     // otherwise arrive as one of its arguments.
