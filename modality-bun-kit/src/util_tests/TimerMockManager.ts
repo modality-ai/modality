@@ -3,9 +3,12 @@ import { mock, expect } from "bun:test";
 /**
  * Timer Mock Utilities
  * 
- * These utilities provide centralized timer mocking for tests that need to control time.
- * This ensures consistent behavior across all tests that use setTimeout, setInterval, etc.
+ * Centralized setTimeout/clearTimeout and Math.random mocking for tests that need to control time.
  */
+
+type TimerCallback = (...args: unknown[]) => void;
+type TimerId = ReturnType<typeof setTimeout> | number;
+type PendingTimer = { run: () => void; real: boolean };
 
 /**
  * Centralized timer mock manager for controlling time in tests
@@ -18,7 +21,7 @@ import { mock, expect } from "bun:test";
  * 
  * Usage:
  * ```typescript
- * import { TimerMockManager } from "../util_tests/TimerMockManager.js";
+ * import { TimerMockManager } from "modality-bun-kit";
  * 
  * let timerMock: TimerMockManager;
  * 
@@ -36,9 +39,13 @@ export class TimerMockManager {
   private originalSetTimeout?: typeof setTimeout;
   private originalClearTimeout?: typeof clearTimeout;
   private originalMathRandom?: () => number;
-  private mockSetTimeout?: any;
-  private mockClearTimeout?: any;
-  private activeTimers = new Map<any, Function>();
+  private mockSetTimeout?: ReturnType<typeof mock>;
+  private mockClearTimeout?: ReturnType<typeof mock>;
+  // Pending timers by the id handed back to the caller, so clearTimeout(id)
+  // always finds them. `real` marks ids from the original setTimeout: only
+  // those may be passed to the original clearTimeout, because fake ids are
+  // small numbers that can match an unrelated real timer.
+  private activeTimers = new Map<TimerId, PendingTimer>();
   private timerIdCounter = 0;
   private virtualClock: number = 0;
   private isDestroyed = false;
@@ -50,65 +57,77 @@ export class TimerMockManager {
    * @param mockRandomValue - Fixed value for Math.random (default: 0 to eliminate jitter)
    */
   setup(executeImmediately: boolean = true, mockRandomValue: number = 0) {
-    // Store originals
+    // A second setup() would save the mocks as the "originals" and restore()
+    // could never bring back the real timers.
+    if (this.originalSetTimeout) {
+      this.restore();
+    }
+
     this.originalSetTimeout = globalThis.setTimeout;
     this.originalClearTimeout = globalThis.clearTimeout;
     this.originalMathRandom = Math.random;
 
-    // Mock Math.random to eliminate jitter
     Math.random = mock(() => mockRandomValue);
 
-    // Mock setTimeout with virtual clock and timer tracking
-    this.mockSetTimeout = mock((callback: Function, delay: number) => {
-      this.virtualClock += delay;
-      const timerId = ++this.timerIdCounter;
-      
-      if (executeImmediately && !this.suppressTimeouts) {
-        // Execute callback immediately for fast tests, but track it
-        this.activeTimers.set(timerId, callback);
-        // Use queueMicrotask instead of setImmediate to allow synchronous operations to complete first
-        queueMicrotask(() => {
-          if (this.activeTimers.has(timerId) && !this.isDestroyed && !this.suppressTimeouts) {
-            this.activeTimers.delete(timerId);
-            callback();
-          } else {
-            this.activeTimers.delete(timerId);
-          }
-        });
-      } else {
-        // Use original setTimeout for real timing tests
-        const realTimerId = this.originalSetTimeout!(callback as any, delay);
-        this.activeTimers.set(timerId, callback);
-        return realTimerId;
-      }
-      
-      return timerId;
-    });
+    this.mockSetTimeout = mock(
+      (callback: TimerCallback, delay: number = 0, ...args: unknown[]) => {
+        this.virtualClock += delay;
+        const run = () => callback(...args);
 
-    // Mock clearTimeout to handle timer cancellation
-    this.mockClearTimeout = mock((timerId: any) => {
-      if (this.activeTimers.has(timerId)) {
-        this.activeTimers.delete(timerId);
+        if (executeImmediately && !this.suppressTimeouts) {
+          return this.scheduleImmediate(run);
+        }
+        return this.scheduleReal(run, delay);
       }
-      if (this.originalClearTimeout) {
-        this.originalClearTimeout(timerId);
+    );
+
+    this.mockClearTimeout = mock((timerId: TimerId) => {
+      const pending = this.activeTimers.get(timerId);
+      this.activeTimers.delete(timerId);
+      // Unknown ids may be real timers created before setup(): forward them too.
+      if (!pending || pending.real) {
+        this.originalClearTimeout?.(timerId as ReturnType<typeof setTimeout>);
       }
     });
 
-    globalThis.setTimeout = this.mockSetTimeout as any;
-    globalThis.clearTimeout = this.mockClearTimeout as any;
+    globalThis.setTimeout = this.mockSetTimeout as unknown as typeof setTimeout;
+    globalThis.clearTimeout = this.mockClearTimeout as unknown as typeof clearTimeout;
+  }
+
+  /** Run the callback on the next microtask, unless it is cleared first. */
+  private scheduleImmediate(run: () => void): number {
+    const timerId = ++this.timerIdCounter;
+    this.activeTimers.set(timerId, { run, real: false });
+    // queueMicrotask lets the caller's synchronous code finish first.
+    queueMicrotask(() => {
+      // Ids restart after restore(): only act on the entry if it is still ours.
+      if (this.activeTimers.get(timerId)?.run !== run) return;
+      this.activeTimers.delete(timerId);
+      if (!this.isDestroyed && !this.suppressTimeouts) {
+        run();
+      }
+    });
+    return timerId;
+  }
+
+  /** Use the real setTimeout, for tests that need real timing. */
+  private scheduleReal(run: () => void, delay: number): TimerId {
+    const timerId = this.originalSetTimeout!(() => {
+      this.activeTimers.delete(timerId);
+      run();
+    }, delay);
+    this.activeTimers.set(timerId, { run, real: true });
+    return timerId;
   }
 
   /**
    * Restore original timer functions
    */
   restore() {
-    // Mark as destroyed to prevent callback execution
+    // Mark as destroyed so queued callbacks don't run after restore
     this.isDestroyed = true;
-    
-    // Clear all active timers before restoring
-    this.clearAllActiveTimers();
-    
+    this.cancelRealTimers();
+
     if (this.originalSetTimeout) {
       globalThis.setTimeout = this.originalSetTimeout;
     }
@@ -118,13 +137,26 @@ export class TimerMockManager {
     if (this.originalMathRandom) {
       Math.random = this.originalMathRandom;
     }
-    
+    this.originalSetTimeout = undefined;
+    this.originalClearTimeout = undefined;
+    this.originalMathRandom = undefined;
+
     this.virtualClock = 0;
     this.timerIdCounter = 0;
-    this.activeTimers.clear();
+    this.suppressTimeouts = false;
+    this.clearAllActiveTimers();
     this.mockSetTimeout?.mockClear();
     this.mockClearTimeout?.mockClear();
-    this.isDestroyed = false; // Reset for next use
+    this.isDestroyed = false;
+  }
+
+  /** Real timers would otherwise fire after restore(), inside a later test. */
+  private cancelRealTimers() {
+    for (const [timerId, pending] of this.activeTimers) {
+      if (pending.real) {
+        this.originalClearTimeout?.(timerId as ReturnType<typeof setTimeout>);
+      }
+    }
   }
 
   /**

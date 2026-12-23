@@ -5,20 +5,25 @@
  * Can be used across multiple test files for consistent console mocking.
  */
 
-interface ConsoleMethods {
-  log: typeof console.log;
-  error: typeof console.error;
-  warn: typeof console.warn;
-  info: typeof console.info;
-  debug: typeof console.debug;
-  group: typeof console.group;
-  groupEnd: typeof console.groupEnd;
-  groupCollapsed: typeof console.groupCollapsed;
-  dir: typeof console.dir;
-  table: typeof console.table;
-  time: typeof console.time;
-  timeEnd: typeof console.timeEnd;
-}
+const MOCKED_METHODS = [
+  "log",
+  "error",
+  "warn",
+  "info",
+  "debug",
+  "group",
+  "groupEnd",
+  "groupCollapsed",
+  "dir",
+  "table",
+  "time",
+  "timeEnd",
+] as const;
+
+type MockedMethod = (typeof MOCKED_METHODS)[number];
+type ConsoleMethods = Pick<Console, MockedMethod>;
+
+const noop = () => {};
 
 export class ConsoleMock {
   private originalMethods: ConsoleMethods | null = null;
@@ -29,39 +34,15 @@ export class ConsoleMock {
    */
   mock(): void {
     if (this.isMocked) {
-      return; // Already mocked
+      return;
     }
 
-    // Store original console methods
-    this.originalMethods = {
-      log: console.log,
-      error: console.error,
-      warn: console.warn,
-      info: console.info,
-      debug: console.debug,
-      group: console.group,
-      groupEnd: console.groupEnd,
-      groupCollapsed: console.groupCollapsed,
-      dir: console.dir,
-      table: console.table,
-      time: console.time,
-      timeEnd: console.timeEnd,
-    };
-
-    // Replace console methods with no-op functions
-    console.log = () => {};
-    console.error = () => {};
-    console.warn = () => {};
-    console.info = () => {};
-    console.debug = () => {};
-    console.group = () => {};
-    console.groupEnd = () => {};
-    console.groupCollapsed = () => {};
-    console.dir = () => {};
-    console.table = () => {};
-    console.time = () => {};
-    console.timeEnd = () => {};
-
+    const originals = {} as Record<MockedMethod, unknown>;
+    for (const name of MOCKED_METHODS) {
+      originals[name] = console[name];
+      console[name] = noop;
+    }
+    this.originalMethods = originals as ConsoleMethods;
     this.isMocked = true;
   }
 
@@ -70,23 +51,10 @@ export class ConsoleMock {
    */
   restore(): void {
     if (!this.isMocked || !this.originalMethods) {
-      return; // Not mocked or already restored
+      return;
     }
 
-    // Restore original console methods
-    console.log = this.originalMethods.log;
-    console.error = this.originalMethods.error;
-    console.warn = this.originalMethods.warn;
-    console.info = this.originalMethods.info;
-    console.debug = this.originalMethods.debug;
-    console.group = this.originalMethods.group;
-    console.groupEnd = this.originalMethods.groupEnd;
-    console.groupCollapsed = this.originalMethods.groupCollapsed;
-    console.dir = this.originalMethods.dir;
-    console.table = this.originalMethods.table;
-    console.time = this.originalMethods.time;
-    console.timeEnd = this.originalMethods.timeEnd;
-
+    Object.assign(console, this.originalMethods);
     this.originalMethods = null;
     this.isMocked = false;
   }
@@ -104,7 +72,7 @@ export class ConsoleMock {
    */
   temporaryRestore(): () => void {
     if (!this.isMocked) {
-      return () => {}; // Not mocked, return no-op
+      return noop;
     }
 
     this.restore();
@@ -112,19 +80,8 @@ export class ConsoleMock {
   }
 }
 
-// Global console mock instance (internal use)
+// Shared instance behind the setup/cleanup/withConsole helpers.
 const consoleMock = new ConsoleMock();
-
-/**
- * Factory function to create a new ConsoleMock instance
- */
-export function createConsoleMock(): ConsoleMock {
-  return new ConsoleMock();
-}
-
-/**
- * Convenience functions for common usage patterns
- */
 
 /**
  * Setup console mocking for a test suite (use in beforeAll)

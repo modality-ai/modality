@@ -1,20 +1,20 @@
 {
-  "version": "1.4.4-a",
+  "version": "1.5.0",
   "name": "modality-bun-kit",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/react-atomic/modality.git"
   },
   "homepage": "https://github.com/react-atomic/modality/tree/main/modality-bun-kit",
-  "description": "TODO: description",
+  "description": "Test helpers for bun:test: module mocking with restore, controllable timers, and quiet console output",
   "keywords": [
     "modality-bun-kit"
   ],
   "author": "Hill <hill@kimo.com>",
   "license": "ISC",
   "dependencies": {
-    "@types/bun": "^1.4.4",
-    "typescript": "^7.0.2",
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2",
     "zod": "^4.6.7"
   },
   "exports": {

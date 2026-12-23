@@ -1,7 +1,6 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import {
   ConsoleMock,
-  createConsoleMock,
   setupConsoleMock,
   cleanupConsoleMock,
   withConsole,
@@ -15,7 +14,7 @@ describe("Console Mock Utility", () => {
   beforeEach(() => {
     // Create a fresh instance for each test
     mockInstance = new ConsoleMock();
-    sharedMock = createConsoleMock();
+    sharedMock = new ConsoleMock();
   });
 
   afterEach(() => {
