@@ -8,7 +8,7 @@ import type { z } from "zod";
 import { buildCliFromTools } from "../help/cli-builder";
 import { resolveGlobalOptions } from "./globalOptions";
 import { outputFormatEnvNames, type OutputFormat } from "../output/output";
-import { createCommandRegistry } from "./registry";
+import { createCommandRegistry, ownAliases } from "./registry";
 import { defaultCommandsFor } from "../defaultCommands";
 import { markRawArgv, takesRawArgv } from "../defaultCommands/internal";
 import type { CliRunnerOptions } from "./createCliRunner";
@@ -111,7 +111,7 @@ export function resolveRunnerCli(options: HelpCliOptions) {
   const cli = buildCliFromTools(
     registry.all.map((cmd) => ({
       ...cmd,
-      aliases: registry.aliases[cmd.name ?? ""] ?? [],
+      aliases: ownAliases(registry.aliases, cmd.name ?? "") ?? [],
     })),
     {
       cliName,

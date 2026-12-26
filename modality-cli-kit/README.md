@@ -273,6 +273,8 @@ use-stock pric --trace
 
 `createCommandRegistry` resolves command names, aliases, and unique prefixes, then dispatches to each command's own `execute`.
 
+When a prefix matches several commands, one matched by its name beats those matched only by an alias: `lab` runs `labels` even if `suggest-labels` has the alias `label-suggestions`. A prefix shared by several names, or only by aliases of several commands, is reported as ambiguous, unless the others are one command's own [route targets](#routes-two-word-commands).
+
 ### Scan a directory (`createCommandRegistryFromDir`)
 
 The commands folder *is* the index — there is no module listing imports:
@@ -331,6 +333,8 @@ createCommandRegistry(commands, { bar: ["b"] });  // `bar`'s own aliases are ign
 ```
 
 A command the map does not name keeps its own list, and an empty array (`{ bar: [] }`) deliberately removes a command's aliases.
+
+A command's name always beats an alias: an alias that is another command's name is ignored, with a warning on stderr.
 
 ### Routes (two-word commands)
 

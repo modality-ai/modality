@@ -179,8 +179,8 @@ export function buildCliFromTools(
     helpConfig,
     getHelp(command?: string): string {
       if (command) {
-        const alias = aliases[command];
-        const resolved = alias ?? command;
+        // `hasOwn`: a command named `constructor` must not read the prototype.
+        const resolved = Object.hasOwn(aliases, command) ? aliases[command] : command;
         return getHelp({ ...helpConfig, command: resolved, format: "human" });
       }
       return getHelp({ ...helpConfig, format: "human" });

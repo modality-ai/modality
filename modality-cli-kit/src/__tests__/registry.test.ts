@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, spyOn } from "bun:test";
 import { z } from "zod";
 import { createCommandRegistry } from "../lib/registry";
 import type { CLICommand } from "../help/types";
@@ -113,6 +113,38 @@ describe("createCommandRegistry", () => {
   test("a command with an empty aliases array contributes nothing", () => {
     const registry = createCommandRegistry([withAliases("foo", [])]);
     expect(registry.aliases).toEqual({});
+  });
+
+  test("a command name beats another command's alias in either declaration order", () => {
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const labels = makeCmd("labels");
+      const mapped = makeCmd("other");
+      const selfDeclared = withAliases("other", ["labels", "o"]);
+      for (const [other, supplied] of [
+        [mapped, { other: ["labels", "o"] }],
+        [selfDeclared, {}],
+      ] as const) {
+        for (const commands of [[labels, other], [other, labels]]) {
+          errorSpy.mockClear();
+          const registry = createCommandRegistry(commands, supplied as Record<string, string[]>);
+          expect(registry.get("labels")).toBe(labels);
+          expect(registry.get("o")).toBe(other);
+          expect(registry.aliases.other).toEqual(["o"]);
+          expect(errorSpy.mock.calls).toEqual([
+            ['[registry] Warning: alias "labels" of "other" is another command\'s name — alias ignored'],
+          ]);
+        }
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("a command named like an Object.prototype member registers normally", () => {
+    const cmd = makeCmd("constructor");
+    expect(createCommandRegistry([cmd]).get("constructor")).toBe(cmd);
+    expect(createCommandRegistry([withAliases("constructor", ["c"])]).get("c")!.name).toBe("constructor");
   });
 
   test("execute() resolves and runs the command, forwarding args", async () => {
@@ -288,6 +320,46 @@ describe("createCommandRegistry.resolve", () => {
     const r = registry.resolve("pro", { prefix: true });
     expect(r.found).toBe(false);
     if (!r.found) expect(r.candidates.sort()).toEqual(["progress", "project", "project-config"]);
+  });
+
+  test("a command name beats another command's alias sharing the prefix", () => {
+    const labels = makeCmd("labels");
+    const suggest = makeCmd("suggest-labels");
+    const aliases = { labels: ["label"], "suggest-labels": ["label-suggestions"] };
+    // Declaration order must not decide the winner.
+    for (const commands of [[labels, suggest], [suggest, labels]]) {
+      const registry = createCommandRegistry(commands, aliases);
+      expect(registry.resolve("lab", { prefix: true })).toEqual({ found: true, name: "labels", command: labels });
+      expect(registry.resolve("label-s", { prefix: true })).toEqual({
+        found: true,
+        name: "suggest-labels",
+        command: suggest,
+      });
+    }
+  });
+
+  test("a command name beats another command's alias even when that command routes to it", () => {
+    const tags = { ...makeCmd("tags"), routes: { all: "labels" } } as CLICommand;
+    const labels = makeCmd("labels");
+    const registry = createCommandRegistry([tags, labels], { tags: ["label-tags"] });
+    expect(registry.resolve("lab", { prefix: true })).toEqual({ found: true, name: "labels", command: labels });
+  });
+
+  test("a command matched by alias beats several names that are all its own route targets", () => {
+    const tags = { ...makeCmd("tags"), routes: { add: "label-add", remove: "label-remove" } } as CLICommand;
+    const registry = createCommandRegistry([tags, makeCmd("label-add"), makeCmd("label-remove")], {
+      tags: ["label-tags"],
+    });
+    expect(registry.resolve("lab", { prefix: true })).toEqual({ found: true, name: "tags", command: tags });
+  });
+
+  test("a prefix shared only by aliases of different commands stays ambiguous", () => {
+    const registry = createCommandRegistry([makeCmd("foo"), makeCmd("bar")], { foo: ["xa"], bar: ["xb"] });
+    expect(registry.resolve("x", { prefix: true })).toEqual({
+      found: false,
+      reason: "ambiguous",
+      candidates: ["foo", "bar"],
+    });
   });
 
   test("a prefix that matches nothing is unknown", () => {

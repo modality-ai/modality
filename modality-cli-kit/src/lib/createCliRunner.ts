@@ -478,8 +478,8 @@ export function createCliRunner(options: CliRunnerOptions): CliRunner {
       return 0;
     }
 
-    // Resolve exact names/aliases and unique prefixes (e.g. `sig` → `signals`);
-    // a prefix shared by several commands comes back as ambiguous.
+    // Users may type a prefix (e.g. `sig` → `signals`); `CommandRegistry.resolve`
+    // documents which command wins when several share it.
     const resolution = registry.resolve(name, { prefix: true });
     if (!resolution.found) {
       // The module doc's first motivating case is "the wrong command resolved" —

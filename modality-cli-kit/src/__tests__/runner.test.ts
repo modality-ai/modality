@@ -800,6 +800,47 @@ describe("createCliRunner.run env loading", () => {
   });
 });
 
+describe("createCliRunner — help and dispatch agree on the command", () => {
+  const cmd = (name: string, calls: string[]) =>
+    ({
+      name,
+      description: `Describes ${name}`,
+      inputSchema: z.object({}),
+      execute: async () => {
+        calls.push(name);
+        return { success: true };
+      },
+    }) as unknown as CLICommand;
+
+  test("a name claimed by another command's alias runs and documents the named command", async () => {
+    const calls: string[] = [];
+    const { errs, restore } = captureConsole();
+    let registry;
+    try {
+      registry = createCommandRegistry([cmd("labels", calls), cmd("other", calls)], { other: ["labels"] });
+    } finally {
+      restore();
+    }
+    expect(errs).toHaveLength(1);
+
+    const run = await runCapturing({ ...baseOpts(), registry }, ["labels"]);
+    expect(run.code).toBe(0);
+    expect(run.errs).toEqual([]);
+    expect(calls).toEqual(["labels"]);
+    const help = await runCapturing({ ...baseOpts(), registry }, ["labels", "--help"]);
+    expect(help.logs.join("\n")).toContain("Describes labels");
+  });
+
+  test("a command named like an Object.prototype member runs and has help", async () => {
+    const calls: string[] = [];
+    const registry = createCommandRegistry([cmd("constructor", calls)]);
+    expect((await runCapturing({ ...baseOpts(), registry }, ["constructor"])).code).toBe(0);
+    expect(calls).toEqual(["constructor"]);
+    const help = await runCapturing({ ...baseOpts(), registry }, ["constructor", "--help"]);
+    expect(help.logs.join("\n")).toContain("Describes constructor");
+  });
+});
+
 describe("createCliRunner.run — routes", () => {
   /** `group say` routes to `group-say`, `group loop` back to `group`; any other word reaches `group`. */
   function routedRegistry() {
