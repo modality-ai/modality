@@ -1,60 +1,12 @@
 /**
- * `skill` — print the skill text for a Counter method.
- *
- * A CLI whose repo carries a Counter `methods/` tree gets this for free: point
- * {@link CliRunnerOptions.methodsDir} at that tree and the runner registers the
- * command, help and all.
- *
- * ```bash
- * my-cli skill                       # print the default method's skill, or list methods
- * my-cli skill create-trade-plan     # print one method's skill text
- * my-cli skill <method> --help       # that method's own help
- * my-cli skill <method> --refs       # that method's references
- * ```
- *
- * The no-method behavior is a choice the CLI makes. With
- * {@link SkillCommandOptions.defaultSkillPath} — or an auto-detected sibling
- * file — the method name is read from its frontmatter and passed to Counter, so
- * `skill` is the exact same call as `skill <method>`. With neither, Counter's
- * method list is the answer.
- *
- * ## Why this command validates its own argv
- *
- * A method's valid flags are its own: `create-trade-plan` takes `--trigger`,
- * another method takes something else entirely, and Counter forwards whatever
- * it finds as that method's `params`. No static `inputSchema` can describe
- * that, so the runner hands this command raw argv — a privilege it grants
- * only to commands the kit itself wrote (see `defaultCommands/internal`).
- *
- * The argv is not therefore unchecked. Each method declares its parameters in
- * its own MDX, and {@link buildMethodParamsSchema} turns that declaration into
- * a real Zod schema, applied here before Counter is called. An undeclared
- * parameter is rejected; a method that declares none accepts none. That is
- * stricter than Counter alone, which forwards any `--key value` it sees.
- *
- * Validation reads the args but never rewrites them. The only argv that never
- * reaches Counter is the CLI's own global flags (`--json`, `--human`, …),
- * which the runner strips before the command sees them — so the only change in
- * behavior is that bad input now stops here instead of reaching the method.
- *
- * The command's own two flags are declared in a Zod `inputSchema` so the help
- * generator lists them under Options like any other command's flags. That
- * schema is help-facing metadata only: the runner hands this command raw argv,
- * and {@link validate} still checks every flag against the named method's
- * declaration. A static schema cannot express method-specific parameters,
- * which is why validation stays here instead of moving to the runner.
- *
- * Skill text, the default skill file, and Counter's method listing go through
- * {@link withoutAnsi}, so a real TTY never leaks escapes into captured or piped
- * output. Counter's per-method help is printed as rendered, keeping its color.
- *
- * `@modality-counter/core` is an *optional* dependency, imported lazily below.
- * A CLI that never sets `methodsDir` never registers this command and never
- * loads Counter — so the kit stays installable without it.
+ * INFO: `skill` prints a Counter method's text. A method's flags are declared in its own MDX, which
+ * no static `inputSchema` can describe, so the runner passes raw argv and this command validates
+ * it. The runner registers the command when `CliRunnerOptions.methodsDir` is set.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { REFERENCE_CLI_ARG_NAME } from "@modality-counter/core";
 import { z } from "zod";
 
 import { bold, dim, example, header } from "../../help/colors";
@@ -68,37 +20,34 @@ import {
 } from "../lib/methodParams";
 
 /**
- * How the command loads the optional `@modality-counter/core` package.
- * A rejecting importer is the only way to exercise the missing-package path
- * once the package is installed — Bun offers no un-mock for a module.
+ * REASON: Bun cannot un-mock a module, so a rejecting importer is the only way for a test to
+ * exercise the failed-load path while `@modality-counter/core` is installed.
  */
 export type CounterImporter = () => Promise<typeof import("@modality-counter/core")>;
 
-/** Options for {@link createSkillCommand}. */
 export interface SkillCommandOptions {
-  /** Command name in help and dispatch (default: `"skill"`). */
+  /** INFO: Command name in help and dispatch; defaults to `"skill"`. */
   name?: string;
-  /** Binary name used in help and generated examples (default: `"<cli>"`). */
+  /** INFO: Binary name used in help and generated examples; defaults to `"<cli>"`. */
   cliName?: string;
-  /** Absolute path to the CLI's Counter `methods/` directory. */
+  /** INFO: Absolute path to the CLI's Counter `methods/` directory. */
   methodsDir: string;
   /**
-   * Absolute path to the CLI's default skill file (`SKILL.mdx` or `SKILL.md`).
-   * When set, `skill` with no method name reads the method name from this
-   * file's frontmatter and delegates to Counter — the same call as naming the
-   * method. The sibling extension is tried when the given spelling is absent.
-   * Even when omitted, `skill` auto-detects a `SKILL.mdx`/`SKILL.md` at
-   * `methodsDir/../src/`. A file without a method name is printed raw; no file
-   * at all falls back to Counter's method list.
+   * INFO: `SKILL.mdx` or `SKILL.md`, either extension tried. A bare `skill` runs the method named in
+   * its frontmatter, or prints the file if it names none. A missing file is an error when this is
+   * set; otherwise `methodsDir/../src/SKILL.mdx` is tried and then methods are listed.
    */
   defaultSkillPath?: string;
-  /** Loader for the optional package (default: a dynamic `import()` of it). */
+  /** INFO: Loader for the package; defaults to a dynamic `import()` of it. */
   importCounter?: CounterImporter;
-  /** Loader for the optional `@modality-counter/core/mdx` subpath (default: a dynamic `import()` of it). */
+  /**
+   * INFO: Loader for the `@modality-counter/core/mdx` subpath; defaults to a dynamic `import()` of
+   * it.
+   */
   importMdx?: () => Promise<typeof import("@modality-counter/core/mdx")>;
 }
 
-/** The kit's own palette, handed to Counter so its help matches the CLI's. */
+/** REASON: Counter receives the kit's own palette so its help matches the rest of the CLI. */
 const COLOR_FORMAT = { bold, dim, header, example };
 
 type StdoutWrite = (
@@ -107,8 +56,8 @@ type StdoutWrite = (
   callback?: unknown,
 ) => boolean;
 
-// Counter writes straight to stdout, so the barrier is process-global. One
-// shared baseline keeps overlapping renders from restoring a stale writer.
+// REASON: Counter writes straight to stdout, so the barrier is process-global. One shared baseline
+// keeps overlapping renders from restoring a stale writer.
 let barrierDepth = 0;
 let baseLog: typeof console.log | undefined;
 let baseError: typeof console.error | undefined;
@@ -118,10 +67,9 @@ const cleanArg = (arg: unknown): unknown =>
   typeof arg === "string" ? stripYamlAnsi(arg) : arg;
 
 /**
- * Counter writes skill text and listings straight to stdout, so this is the
- * boundary where their escapes are normalized. Help is rendered outside it so
- * its styling survives. Writers are restored only after the last overlapping
- * render finishes.
+ * REASON: Counter writes skill text and listings straight to stdout, so escapes are stripped here.
+ * Help is rendered outside this function to keep its styling. The original writers are restored
+ * only after the last overlapping render finishes.
  */
 async function withoutAnsi<T>(render: () => Promise<T>): Promise<T> {
   if (barrierDepth === 0) {
@@ -138,8 +86,8 @@ async function withoutAnsi<T>(render: () => Promise<T>): Promise<T> {
       callback?: unknown,
     ) => {
       const clean = typeof chunk === "string" ? stripYamlAnsi(chunk) : chunk;
-      // A callback in the second slot is a valid `write(str, cb)` call; keep it
-      // there instead of shifting it into the callback slot.
+      // REASON: A callback in the second slot is a valid `write(str, cb)` call, so it stays there
+      // instead of being shifted into the callback slot.
       return typeof encoding === "function"
         ? write(clean, encoding)
         : write(clean, encoding, callback);
@@ -161,51 +109,55 @@ async function withoutAnsi<T>(render: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Flags Counter strips before reading a method's params, so they are never
- * mistaken for one. `--json` is also a CLI global the runner strips — kept
- * here so the command stays correct when executed directly, without a runner.
- * The other two are this command's own.
+ * INFO: Flags Counter strips before reading a method's params. The runner also strips `--json`; it
+ * is listed so the command stays correct when executed without a runner.
  */
 const COUNTER_OWNED_FLAGS = ["--help", "--json", "--refs"];
 
 /**
- * Parameters the command itself supplies on top of whatever the method
- * declares. `--reference` reaches Counter through the params channel and so
- * must be declared or it would be rejected as unknown. `--refs` is stripped by
- * {@link COUNTER_OWNED_FLAGS} before params are read — in Counter itself too —
- * so a method that declares a `refs` parameter of its own can never receive it
- * via the CLI. Both are declared anyway so the accepted surface is stated in
- * one place; a method that declares either name for itself wins the shape.
+ * REASON: workaround for Counter 3.0.5 advertising `--ref` but only loading references from
+ * `--reference`; proper fix: make Counter read `--ref`, then remove this function.
+ */
+function toCounterArgs(args: string[]): string[] {
+  const flag = `--${REFERENCE_CLI_ARG_NAME}`;
+  return args.map((arg) =>
+    arg === flag || arg.startsWith(`${flag}=`) ? `--reference${arg.slice(flag.length)}` : arg,
+  );
+}
+
+/**
+ * REASON: The command's own flags are declared so validation does not reject them as unknown. A
+ * method that declares the same name wins the shape, but a method's own `refs` parameter never
+ * arrives because Counter strips `--refs` first.
  */
 const REFS_DESCRIPTION = "List the method's references";
 const REFERENCE_DESCRIPTION = "Print one reference by name";
 
 const COMMAND_PARAMS: MethodParameters = {
   refs: { type: "boolean", description: REFS_DESCRIPTION },
-  reference: { type: "string", description: REFERENCE_DESCRIPTION },
+  [REFERENCE_CLI_ARG_NAME]: { type: "string", description: REFERENCE_DESCRIPTION },
 };
 
 /**
- * Help-facing declaration of the command's own flags. The runner never
- * validates this command against it — raw argv is checked by {@link validate}
- * against the named method's parameters — but it is the source the help
- * generator reads, so the flags appear in the standard Options section.
+ * REASON: The help generator reads this schema to list the flags under Options. The runner never
+ * validates against it; `validate` checks raw argv against the named method's parameters.
  */
 const SKILL_OPTIONS_SCHEMA = z.object({
   refs: z.boolean().optional().describe(REFS_DESCRIPTION),
-  reference: z.string().optional().describe(REFERENCE_DESCRIPTION),
+  [REFERENCE_CLI_ARG_NAME]: z.string().optional().describe(REFERENCE_DESCRIPTION),
 });
 
-/** Counter's key convention, reversed for display: `dataset_snapshot` → `--dataset-snapshot`. */
+/**
+ * INFO: Reverses Counter's key convention for display: `dataset_snapshot` becomes
+ * `--dataset-snapshot`.
+ */
 function asFlag(key: string): string {
   return `--${key.replace(/_/g, "-")}`;
 }
 
 /**
- * The default skill file to print, trying the configured path first and then
- * its `.md`/`.mdx` sibling. Returns the text, or `undefined` when no candidate
- * reads successfully — an unreadable spelling counts as absent, so a bad file
- * can never crash the command with an `EISDIR`/`EACCES` stack trace.
+ * INFO: Tries the given path, then its `.md`/`.mdx` sibling. Returns `undefined` when neither can
+ * be read, so a bad file never crashes the command with an `EISDIR` or `EACCES` stack trace.
  */
 function readDefaultSkill(path: string): string | undefined {
   const candidates = path.endsWith(".mdx")
@@ -217,25 +169,22 @@ function readDefaultSkill(path: string): string | undefined {
     try {
       return readFileSync(candidate, "utf8");
     } catch {
-      // Absent, unreadable, or a directory — try the next spelling.
+      // REASON: An absent or unreadable file, or a directory, falls through to the next spelling.
     }
   }
   return undefined;
 }
 
-// Counter's own YAML reader lives in the optional package, which this branch
-// deliberately has not imported yet — so the frontmatter name is read here.
+// REASON: Printing the default skill file does not call Counter's loader, so the frontmatter name
+// is read here instead of with Counter's own YAML reader.
 function methodFromSkillText(text: string): string | undefined {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
   return frontmatter?.match(/^name:\s*["']?\*?([A-Za-z0-9_-]+)["']?\s*$/m)?.[1];
 }
 
 /**
- * Build the `skill` {@link CLICommand} for a CLI to register.
- *
- * Missing `@modality-counter/core` is reported as a plain error rather than an
- * unhandled import rejection — a CLI can set `methodsDir` before installing the
- * optional package, and the fix should be obvious from the message.
+ * REASON: A rejected `CounterImporter` is reported as a plain error instead of an unhandled import
+ * rejection, so the message shows how to fix it.
  */
 export function createSkillCommand(options: SkillCommandOptions): CLICommand {
   const {
@@ -246,10 +195,7 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
     importCounter = () => import("@modality-counter/core"),
   } = options;
 
-  /**
-   * Validate the supplied params against the named method's declaration.
-   * Resolves to an error message, or `undefined` when the call may proceed.
-   */
+  /** INFO: Resolves to an error message, or `undefined` when the call may proceed. */
   async function validate(
     counter: typeof import("@modality-counter/core"),
     mdx: typeof import("@modality-counter/core/mdx"),
@@ -261,18 +207,17 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
     try {
       const items = await counter.getAllCounterItems(["method"], methodsDir);
       const item = items.find((candidate) => candidate.id === method);
-      // An unknown method is Counter's error to report — it already lists what
-      // is available, and duplicating that here would only risk the two
-      // disagreeing.
+      // REASON: Counter reports unknown methods itself and lists the available ones; a second
+      // message here could disagree with it.
       if (!item) return undefined;
 
-      const declared = (await mdx.readMdxYaml(item.filePath))?.method?.usage?.parameters;
+      const declared: MethodParameters | undefined = (await mdx.readMdxYaml(item.filePath))?.method
+        ?.usage?.parameters;
       accepted = { ...COMMAND_PARAMS, ...declared };
       schema = buildMethodParamsSchema(accepted);
     } catch (error) {
-      // An authoring mistake in the method's own MDX — an unreadable file or a
-      // bad parameters block — not the caller's fault. Say which method, so
-      // the file to fix is obvious.
+      // REASON: An unreadable file or a bad parameters block is an authoring mistake in the
+      // method's MDX, so the message names the method to show which file to fix.
       return `${cliName} ${name} ${method}: ${(error as Error).message}`;
     }
 
@@ -280,10 +225,8 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
       args.slice(1).filter((token) => !COUNTER_OWNED_FLAGS.includes(token)),
     );
 
-    // Passing no parameters at all is its own mode, not a call missing its
-    // required ones: Counter attaches `params` only when at least one is given,
-    // and `<cli> skill <method>` on its own prints the method's text. Requiring
-    // a method's parameters there would break its primary use.
+    // REASON: `<cli> skill <method>` without parameters prints the method's text, which is the main
+    // use. Requiring a method's parameters there would break it.
     if (Object.keys(supplied).length === 0) return undefined;
 
     const result = schema.safeParse(supplied);
@@ -291,22 +234,20 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
 
     const valid = Object.keys(accepted).map(asFlag).join(", ");
     const problems = result.error.issues.map((issue) => {
-      // Zod narrows `unrecognized_keys` to carry the offending keys; reading
-      // them through the discriminated union beats reaching for a cast.
+      // REASON: Zod narrows `unrecognized_keys` to carry the offending keys, so no cast is needed.
       if (issue.code === "unrecognized_keys") {
         return issue.keys
           .map((key) => `  ${asFlag(key)} — not a parameter of this method`)
           .join("\n");
       }
       const key = String(issue.path[0] ?? "?");
-      // Distinguish "you left it out" from "the value is wrong" — the schema's
-      // type message reads as the latter and would mislead for a missing key.
+      // REASON: The schema's type message reads as a wrong value and would mislead for a missing
+      // key, so a missing key gets its own message.
       const reason = key in supplied ? issue.message : "required, but not supplied";
       return `  ${asFlag(key)} — ${reason}`;
     });
 
-    // `accepted` always carries the command's own parameters (`--refs`,
-    // `--reference`), so the list is never empty.
+    // INFO: `accepted` always contains the command's own parameters, so the list is never empty.
     return [
       `${cliName} ${name} ${method}: invalid parameters`,
       ...problems,
@@ -316,7 +257,7 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
 
   return markRawArgv({
     name,
-    // Kept to one line: the help generator renders this in the command index.
+    // REASON: The help generator renders this in the command index, so it stays on one line.
     description: "Print skill text for a Counter method",
     inputSchema: SKILL_OPTIONS_SCHEMA,
     usage: [
@@ -334,8 +275,8 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
       let method = args[0]?.replace(/^\*/, "");
       let methodArgs = args;
 
-      // A default skill names the method so `skill` is the same Counter call as
-      // `skill <method>`. A file without a name is still printed as-is.
+      // INFO: A default skill file that names a method makes `skill` the same Counter call as
+      // `skill <method>`; a file without a name is printed as is.
       if (method === undefined) {
         const skillPath = defaultSkillPath ?? join(dirname(methodsDir), "src", "SKILL.mdx");
         const contents = readDefaultSkill(skillPath);
@@ -349,8 +290,8 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
           method = derived;
           methodArgs = [derived, ...args];
         } else if (contents !== undefined) {
-          // Counter prints a method's text with a single trailing newline; match
-          // it so the file's own trailing newline does not double up.
+          // REASON: Counter ends a method's text with one newline, so the file's own trailing
+          // newlines are removed to avoid doubling them.
           return withoutAnsi(async () => {
             console.log(contents.replace(/\n+$/, ""));
           });
@@ -365,15 +306,13 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
       } catch {
         process.exitCode = 1;
         console.error(
-          `${name} needs the optional "@modality-counter/core" package. Install it to enable this command.`,
+          `${name} could not load the "@modality-counter/core" package. Reinstall dependencies to fix this command.`,
         );
         return;
       }
 
-      // Counter's own CLI calls `process.exit(1)` on a missing methods
-      // directory — fatal to any host that embeds it, and to a test run. Report
-      // it here instead, before handing control over. A stat check keeps a
-      // stray *file* at the path from bypassing the guard and reaching Counter.
+      // REASON: Counter's CLI calls `process.exit(1)` on a missing methods directory, which would
+      // kill an embedding host or a test run. The stat check also stops a stray file at that path.
       if (!existsSync(methodsDir) || !statSync(methodsDir).isDirectory()) {
         process.exitCode = 1;
         console.error(`${cliName} ${name}: methods directory not found: ${methodsDir}`);
@@ -382,15 +321,14 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
 
       const run = () =>
         withoutAnsi(() =>
-          counter.toCounterCLI(methodsDir, { cliName, command: name })(methodArgs),
+          counter.toCounterCLI(methodsDir, { cliName, command: name })(toCounterArgs(methodArgs)),
         );
 
-      // A leading flag — or, without a default skill, no method at all — reaches
-      // Counter, which answers with the method list. There are no params to
-      // validate against without a method.
+      // INFO: A leading flag, or no method at all, goes to Counter, which answers with the method
+      // list. There are no params to validate without a method.
       if (method === undefined || method.startsWith("-")) return run();
 
-      // Per-method help is Counter's to render, and asks nothing of the params.
+      // INFO: Counter renders per-method help, which does not need valid params.
       const showHelp = counter.toCounterCLIHelp(cliName, methodsDir, COLOR_FORMAT, name);
       if (await showHelp(methodArgs)) return;
 

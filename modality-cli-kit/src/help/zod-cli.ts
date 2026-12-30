@@ -834,15 +834,9 @@ export function createFlatCommandSchema(
 }
 
 /**
- * Context Counter hands to a method script.
- *
- * It arrives merged into the single props argument as `props._ctx`, i.e.
- * Counter calls `counterScript({ ...methodParams, _ctx: context })`.
- *
- * Structurally mirrors Counter's exported `CounterScriptContext`. It is
- * re-declared rather than imported because `@modality-counter/core` is an
- * optional dependency that this module must type-check without — so a field
- * Counter adds to that context has to be added here by hand too.
+ * INFO: Counter calls `counterScript({ ...methodParams, _ctx: context })`, and this is the shape of
+ * `_ctx`. It mirrors Counter's exported `CounterScriptContext` by hand, so a field Counter adds
+ * must be added here too.
  */
 export interface AiToolContext {
   /** Method name exactly as the caller passed it — raw, so a leading `*` and the casing survive. */

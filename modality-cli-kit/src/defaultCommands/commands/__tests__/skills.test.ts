@@ -8,13 +8,11 @@ import { createCommandRegistry } from "../../../lib/registry";
 import { setNoColor } from "../../../help/colors";
 import type { CLICommand } from "../../../help/types";
 
-// `skills` delegates the list and the per-method text to
-// `@modality-counter/core`; these tests cover what this file owns — the command
-// surface, the raw-argv contract, and registration via `methodsDir`. Counter
-// itself is stubbed through the `importCounter` seam, so the optional package is
-// neither mocked nor imported.
+// INFO: Listing and method text belong to `@modality-counter/core`, which is stubbed through the
+// `importCounter` seam. These tests cover the command surface, the raw-argv contract and
+// registration through `methodsDir`.
 
-// Deterministic help strings.
+// REASON: Colour is disabled so help strings are deterministic.
 setNoColor(true);
 
 const alpha = {
@@ -32,7 +30,7 @@ const makeRunner = (options?: Partial<Parameters<typeof createCliRunner>[0]>) =>
     ...options,
   });
 
-/** Swap console.log/error for capture buffers; returns them plus a restore fn. */
+/** INFO: Swaps console.log/error for capture buffers and returns them with a restore function. */
 function captureConsole() {
   const logs: string[] = [];
   const errs: string[] = [];
@@ -50,15 +48,14 @@ function captureConsole() {
   };
 }
 
-// The command reports failure through process.exitCode, so reset it between
-// tests. Bun ignores `process.exitCode = undefined`, so restore through a
-// numeric value.
+// REASON: The command reports failure through `process.exitCode`, so it is reset between tests. Bun
+// ignores `process.exitCode = undefined`, so the reset uses a number; 0 keeps the run passing.
 const realExitCode = process.exitCode;
 afterEach(() => {
   process.exitCode = realExitCode ?? 0;
 });
 
-/** A Counter stub that records the argv and options it was handed. */
+/** INFO: A Counter stub that records the argv and options it receives. */
 function fakeCounter() {
   const calls: string[][] = [];
   const options: unknown[] = [];
@@ -73,7 +70,6 @@ function fakeCounter() {
   return { module: module as unknown as typeof import("@modality-counter/core"), calls, options };
 }
 
-/** Run `execute` while capturing console output; returns what it printed. */
 async function executeCapturing(cmd: CLICommand, args: string[]) {
   const cap = captureConsole();
   try {
@@ -99,8 +95,8 @@ describe("createSkillsCommand", () => {
   });
 
   test("holds the raw-argv lock, which is not a field on the command", () => {
-    // Counter's list takes no schema, and a named method carries its own flags;
-    // the runner would otherwise reject either as unknown arguments.
+    // REASON: Counter's list takes no schema and a named method carries its own flags, so the
+    // runner would otherwise reject either as unknown arguments.
     const cmd = createSkillsCommand({ methodsDir: "/repo/methods" });
     expect(takesRawArgv(cmd)).toBe(true);
     expect(cmd.inputSchema).toBeUndefined();
@@ -118,7 +114,7 @@ describe("createSkillsCommand", () => {
     const { errs } = await executeCapturing(cmd, []);
     expect(errs).toEqual([]);
     expect(counter.calls).toEqual([[]]);
-    // `command` must be the bare registered name, not a display string.
+    // INFO: `command` must be the bare registered name, not a display string.
     expect(counter.options).toEqual([{ cliName: "demo", command: "skills" }]);
   });
 
@@ -134,7 +130,7 @@ describe("createSkillsCommand", () => {
     expect(counter.calls).toEqual([["create-trade-plan", "--refs"]]);
   });
 
-  test("reports the missing optional package instead of throwing", async () => {
+  test("reports a failed package load instead of throwing", async () => {
     const cmd = createSkillsCommand({
       cliName: "demo",
       methodsDir: "/repo/methods",
@@ -161,8 +157,8 @@ describe("createSkillsCommand", () => {
   });
 
   test("treats a methods file like a missing directory", async () => {
-    // existsSync alone lets a stray file bypass the guard and reach Counter,
-    // whose own CLI calls `process.exit(1)` — fatal to embedding hosts.
+    // REASON: `existsSync` alone lets a stray file reach Counter, whose CLI calls `process.exit(1)`
+    // and would kill an embedding host.
     const counter = fakeCounter();
     const cmd = createSkillsCommand({
       cliName: "demo",
@@ -207,7 +203,6 @@ describe("skills registration", () => {
       withoutDefaultCommand: ["skills"],
     }).getHelp();
     expect(help).not.toContain("skills");
-    // The CLI's own commands are untouched by the opt-out.
     expect(help).toContain("alpha");
   });
 });

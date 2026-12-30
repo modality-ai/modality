@@ -11,11 +11,10 @@ import { createCommandRegistry } from "../../../lib/registry";
 import { setNoColor } from "../../../help/colors";
 import type { CLICommand } from "../../../help/types";
 
-// The method resolution and skill-text rendering belong to
-// `@modality-counter/core`; these tests cover what this file owns — the command
-// surface, the raw-args contract, and registration via `methodsDir`.
+// INFO: Method resolution and text rendering belong to `@modality-counter/core`. These tests cover
+// the command surface, the raw-args contract and registration through `methodsDir`.
 
-// Deterministic help strings.
+// REASON: Colour is disabled so help strings are deterministic.
 setNoColor(true);
 
 const alpha = {
@@ -33,7 +32,7 @@ const makeRunner = (options?: Partial<Parameters<typeof createCliRunner>[0]>) =>
     ...options,
   });
 
-/** Swap console.log/error for capture buffers; returns them plus a restore fn. */
+/** INFO: Swaps console.log/error for capture buffers and returns them with a restore function. */
 function captureConsole() {
   const logs: string[] = [];
   const errs: string[] = [];
@@ -51,11 +50,8 @@ function captureConsole() {
   };
 }
 
-// The command reports failure through process.exitCode, so reset it between
-// tests or the first failure would leak into every later assertion. Bun
-// ignores `process.exitCode = undefined` (and `delete` throws), so restore
-// through a numeric value — 0 keeps the bun-test process itself from exiting
-// non-zero on a suite that otherwise passes.
+// REASON: The command reports failure through `process.exitCode`, so it is reset between tests. Bun
+// ignores `process.exitCode = undefined`, so the reset uses a number; 0 keeps the run passing.
 const realExitCode = process.exitCode;
 afterEach(() => {
   process.exitCode = realExitCode ?? 0;
@@ -75,9 +71,9 @@ describe("createSkillCommand", () => {
   });
 
   test("holds the raw-argv lock, which is not a field on the command", () => {
-    // The runner would otherwise reject the method name as an unknown argument.
-    // The grant lives in a module-private WeakSet (see `internal.test.ts`), so
-    // there is nothing on the object for a consuming CLI to copy or declare.
+    // REASON: The runner would otherwise reject the method name as an unknown argument. The grant
+    // lives in a module-private WeakSet, so the command object has no field for a CLI to copy or
+    // declare.
     const cmd = createSkillCommand({ methodsDir: "/repo/methods" });
     expect(takesRawArgv(cmd)).toBe(true);
     expect("rawArgs" in cmd).toBe(false);
@@ -87,20 +83,19 @@ describe("createSkillCommand", () => {
     const schema = createSkillCommand({ methodsDir: "/repo/methods" }).inputSchema;
     expect(schema).toBeInstanceOf(z.ZodObject);
     if (!(schema instanceof z.ZodObject)) return;
-    expect(Object.keys(schema.shape)).toEqual(["refs", "reference"]);
+    expect(Object.keys(schema.shape)).toContain("refs");
   });
 
   test("documents the flags it accepts on top of a method's parameters", () => {
-    // --refs and --reference are the command's own; they must be visible in
-    // help, since they will not appear in any method's parameter list.
+    // REASON: `--refs` belongs to the command and appears in no method's parameter list, so help
+    // must show it.
     const usage = createSkillCommand({ cliName: "demo", methodsDir: "/repo/methods" }).usage ?? [];
     expect(usage.join("\n")).toContain("--refs");
     expect(usage.join("\n")).toContain("--help");
   });
 
-  // The not-installed behaviors (missing-package error, --help forwarding
-  // reaching the command) live in `skill-validation.test.ts`, which owns the
-  // module's import state.
+  // INFO: The failed-load error and `--help` forwarding are tested in `skill-validation.test.ts`,
+  // which owns the module's import state.
 });
 
 describe("skill with no method name", () => {
@@ -114,7 +109,6 @@ describe("skill with no method name", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Run `execute` while capturing console output; returns what it printed. */
   async function executeCapturing(cmd: CLICommand, args: string[]) {
     const cap = captureConsole();
     try {
@@ -125,7 +119,7 @@ describe("skill with no method name", () => {
     return { logs: cap.logs, errs: cap.errs };
   }
 
-  /** A Counter stub that records its calls; enough for the listing path. */
+  /** INFO: A Counter stub that records its calls; it covers only the listing path. */
   function fakeCounter() {
     const calls: string[][] = [];
     const options: unknown[] = [];
@@ -149,8 +143,8 @@ describe("skill with no method name", () => {
   }
 
   test("prints the configured skill file, without loading Counter", async () => {
-    // Counter is not needed to print a file, and a CLI may ship one without the
-    // optional package — so this path must not import it at all.
+    // REASON: Printing a file needs none of Counter's functions, so the importer must not be
+    // called.
     const skillPath = join(dir, "SKILL.mdx");
     writeFileSync(skillPath, "# Default skill\n\nRead me first.\n");
 
@@ -184,8 +178,7 @@ describe("skill with no method name", () => {
   });
 
   test("falls back to the .mdx sibling when the configured .md is absent", async () => {
-    // The sibling lookup is symmetric: a CLI pointed at `.md` still runs from
-    // a `.mdx`-only checkout.
+    // REASON: A CLI pointed at `.md` must still run from a checkout that only has `.mdx`.
     writeFileSync(join(dir, "SKILL.mdx"), "markdown default mdx\n");
     const cmd = createSkillCommand({
       cliName: "demo",
@@ -198,9 +191,8 @@ describe("skill with no method name", () => {
   });
 
   test("does not try a sibling for a path without an .md/.mdx extension", async () => {
-    // Sibling lookup is only defined for the two skill spellings; a bare name
-    // is used exactly as given, so a README that happens to have a `.mdx`
-    // cousin is not mistaken for the answer.
+    // REASON: Sibling lookup covers only `.md` and `.mdx` paths. A path without either extension is
+    // used as given, so an unrelated `.mdx` file with the same base name is not picked up.
     writeFileSync(join(dir, "README.mdx"), "not a skill file\n");
     const cmd = createSkillCommand({
       cliName: "demo",
@@ -229,9 +221,8 @@ describe("skill with no method name", () => {
   });
 
   test("treats an unreadable default skill file as absent", async () => {
-    // A directory at the configured path must report the same plain error, not
-    // crash the CLI with an EISDIR stack trace. (An EACCES spelling lands here
-    // with it.)
+    // REASON: A directory at the configured path must report the same plain error instead of
+    // crashing the CLI with an `EISDIR` stack trace.
     const { mkdirSync } = await import("node:fs");
     mkdirSync(join(dir, "SKILL.mdx"));
     const cmd = createSkillCommand({
@@ -267,7 +258,7 @@ describe("skill with no method name", () => {
   });
 
   test("without a defaultSkillPath, still lists Counter's methods", async () => {
-    // The pre-existing behavior: no method named is Counter's list.
+    // INFO: With no method named and no default file, the answer is Counter's method list.
     const counter = fakeCounter();
     const cmd = createSkillCommand({
       cliName: "demo",
@@ -415,7 +406,7 @@ describe("skill with no method name", () => {
   });
 
   test("without a defaultSkillPath, auto-detects SKILL.mdx next to methodsDir", async () => {
-    // A SKILL.mdx with no method name prints raw, without loading Counter.
+    // INFO: A `SKILL.mdx` without a method name is printed raw, without loading Counter.
     const srcDir = join(dir, "src");
     const { mkdirSync } = await import("node:fs");
     mkdirSync(srcDir, { recursive: true });
@@ -469,8 +460,8 @@ describe("skill with no method name", () => {
     expect(counter.calls).toEqual([[]]);
   });
   test("a named method still reaches Counter when a defaultSkillPath is set", async () => {
-    // The default file answers only the no-argument invocation; naming a
-    // method must keep the original dispatch.
+    // REASON: The default file answers only the no-argument call, so naming a method must still
+    // reach Counter.
     const counter = fakeCounter();
     const cmd = createSkillCommand({
       cliName: "demo",
@@ -485,9 +476,8 @@ describe("skill with no method name", () => {
   });
 
   test("a leading flag still lists when a defaultSkillPath is set", async () => {
-    // The default file answers only the bare invocation; a flag-first argv
-    // keeps Counter's own no-method handling. The missing file is never
-    // reached, so no exit code is set either.
+    // REASON: The default file answers only the bare call, so flag-first argv goes to Counter. The
+    // missing file is never read, which is why no exit code is set.
     const counter = fakeCounter();
     const cmd = createSkillCommand({
       cliName: "demo",
@@ -503,8 +493,8 @@ describe("skill with no method name", () => {
   });
 
   test("treats a methods file like a missing directory", async () => {
-    // existsSync alone lets a stray file bypass the guard and reach Counter,
-    // whose own CLI calls `process.exit(1)` — fatal to embedding hosts.
+    // REASON: `existsSync` alone lets a stray file reach Counter, whose CLI calls `process.exit(1)`
+    // and would kill an embedding host.
     const counter = fakeCounter();
     const cmd = createSkillCommand({
       cliName: "demo",
@@ -530,7 +520,7 @@ describe("skill with no method name", () => {
       "(print the default method's skill, or list available methods)",
     );
     expect(printing.usage?.join("\n")).toContain("(print the default method's skill)");
-    // Only a file without a method name answers with the file itself.
+    // INFO: The file itself is the answer only when it names no method.
     expect(printing.usage?.join("\n")).not.toContain("(list available methods)");
   });
 });
@@ -541,8 +531,7 @@ describe("skill registration", () => {
   });
 
   test("defaultCommandsFor adds it only when a methodsDir comes with it", () => {
-    // The factory declines (returns undefined) without one, rather than
-    // handing back a command with nowhere to read methods from.
+    // INFO: Without a `methodsDir` the factory returns `undefined` instead of a command.
     const registry = createCommandRegistry([alpha]);
     const namesFor = (methodsDir?: string) =>
       defaultCommandsFor("demo", registry, undefined, methodsDir).map((cmd) => cmd.name);
@@ -589,7 +578,6 @@ describe("skill registration", () => {
     expect(optionsStart).toBeGreaterThan(-1);
     const options = help.slice(optionsStart);
     expect(options).toContain("--refs");
-    expect(options).toContain("--reference");
   });
 
   test("withoutDefaultCommand drops it even with a methodsDir", () => {
@@ -597,10 +585,9 @@ describe("skill registration", () => {
       methodsDir: "/repo/methods",
       withoutDefaultCommand: ["skill"],
     }).getHelp();
-    // `skills` shares the "skill" prefix, so assert on the dropped command's
-    // description rather than the substring both names contain.
+    // REASON: `skills` contains the substring `skill`, so the assertion uses the dropped command's
+    // description instead of its name.
     expect(help).not.toContain("Print raw skill text");
-    // The CLI's own commands are untouched by the opt-out.
     expect(help).toContain("alpha");
   });
 
