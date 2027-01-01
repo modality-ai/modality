@@ -30,7 +30,11 @@ const mdx = {
   throwOnRead: undefined as Error | undefined,
 };
 
+/** REASON: Not core's real name, so a name that is fixed anywhere in the kit fails these tests. */
+const REFERENCE_ARG = "cite";
+
 const counterMock = () => ({
+  REFERENCE_CLI_ARG_NAME: REFERENCE_ARG,
   getAllCounterItems: async () => counter.items,
   toCounterCLI: (_baseDir: string, options?: unknown) => async (args: string[]) => {
     counter.cliCalls.push(args);
@@ -181,6 +185,23 @@ describe("skill command with @modality-counter/core mocked", () => {
       ]);
       expect(errs).toEqual([]);
       expect(counter.cliCalls).toEqual([["create-trade-plan", "--trigger", '{"rule":"x"}']]);
+    });
+
+    test("takes the name of the reference flag from the installed core", async () => {
+      mdx.yaml = { method: {} };
+      const { errs } = await executeCapturing(["create-trade-plan", `--${REFERENCE_ARG}`, "a.md"]);
+      expect(errs).toEqual([]);
+      expect(counter.cliCalls).toEqual([["create-trade-plan", "--reference", "a.md"]]);
+
+      const cap = captureConsole();
+      try {
+        expect(await makeRunner().run(["skill", "--help"])).toBe(0);
+      } finally {
+        cap.restore();
+      }
+      const options = cap.logs.join("\n").split("Options:")[1];
+      for (const flag of [`--${REFERENCE_ARG} `, "--refs", "--json"]) expect(options).toContain(flag);
+      expect(options).not.toContain("--ref ");
     });
 
     test("no parameters at all prints the method without validating", async () => {

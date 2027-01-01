@@ -12,14 +12,21 @@
  * capability. There is no `rawArgs` field on {@link CLICommand}, nothing on the
  * command object, and nothing in the published `.d.ts` — a consuming CLI has no
  * way to declare it, because {@link markRawArgv} is never re-exported from
- * `src/index.ts` and the WeakSet it writes to is module-private. Membership is
+ * `src/index.ts` and the WeakMap it writes to is module-private. Membership is
  * by object identity, which cannot be forged, copied, or serialized in.
  *
  * The rule this enforces: **a command may only skip runner validation if the
  * kit itself wrote it.** Widening that means adding a call here, in this file,
  * as a deliberate act — not setting a flag from the outside.
  */
+import type { z } from "zod";
 import type { CLICommand } from "../help/types";
+
+/**
+ * Loads the flags a command shows in its own help, when one of them comes from
+ * a package that is too slow to load at every CLI start.
+ */
+export type HelpSchemaLoader = () => Promise<z.ZodObject>;
 
 /**
  * Identity set, not a property — a command's mark cannot survive `{ ...cmd }`,
@@ -35,15 +42,20 @@ import type { CLICommand } from "../help/types";
  *  - `createCliRunner` builds `{ ...cmd, aliases }` copies for help generation.
  *    Those are deliberately left unmarked; they never reach dispatch.
  */
-const rawArgvCommands = new WeakSet<CLICommand>();
+const rawArgvCommands = new WeakMap<CLICommand, HelpSchemaLoader | undefined>();
 
 /** Grant a kit-authored command the raw-argv path. Returns it for chaining. */
-export function markRawArgv<T extends CLICommand>(command: T): T {
-  rawArgvCommands.add(command);
+export function markRawArgv<T extends CLICommand>(command: T, loadHelpSchema?: HelpSchemaLoader): T {
+  rawArgvCommands.set(command, loadHelpSchema);
   return command;
 }
 
 /** Does the runner hand this exact command object its argv unvalidated? */
 export function takesRawArgv(command: CLICommand): boolean {
   return rawArgvCommands.has(command);
+}
+
+/** The loader the command was marked with, if any. */
+export function helpSchemaLoader(command: CLICommand): HelpSchemaLoader | undefined {
+  return rawArgvCommands.get(command);
 }

@@ -124,6 +124,7 @@ describe("skill with no method name", () => {
     const calls: string[][] = [];
     const options: unknown[] = [];
     const module = {
+      REFERENCE_CLI_ARG_NAME: "ref",
       getAllCounterItems: async () => [],
       toCounterCLI: (_baseDir: string, opts?: unknown) => async (args: string[]) => {
         calls.push(args);

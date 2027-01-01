@@ -32,12 +32,14 @@ import {
   formatJSON,
   formatJSONL,
   resolveOutputFormatFromEnv,
+  withGlobalFlags,
   type CLIResult,
   type OutputFormat,
 } from "../output/output";
 import type { CommandRegistry } from "./registry";
 import type { DefaultCommandName } from "../defaultCommands";
-import { takesRawArgv } from "../defaultCommands/internal";
+import { helpSchemaLoader, takesRawArgv } from "../defaultCommands/internal";
+import { getHelp } from "../help/generator";
 import { loadProjectEnv } from "./loadProjectEnv";
 import { plainArgs } from "../ui/strip-ansi";
 
@@ -262,6 +264,19 @@ export function createCliRunner(options: CliRunnerOptions): CliRunner {
   const globalFlagTokens = [...globalFlags].map((key) => `--${key}`);
 
   /**
+   * REASON: Some flags are named by a package that loads slowly, so they are added here, when the
+   * help is shown. Without that package the help still lists the command's other flags.
+   */
+  async function rawCommandHelp(command: CLICommand, name: string): Promise<string> {
+    const schema = await helpSchemaLoader(command)?.().catch(() => undefined);
+    if (!schema) return cli.getHelp(name);
+    const commands = cli.commands.map((cmd) =>
+      cmd.name === name ? { ...cmd, inputSchema: withGlobalFlags(schema) } : cmd
+    );
+    return getHelp({ ...cli.helpConfig, commands, command: name, format: "human" });
+  }
+
+  /**
    * REASON: A raw-argv command's valid flags depend on the Counter method it names, so no static
    * schema fits. The runner answers `<cmd> --help`; once a non-flag token leads, the command owns
    * the rest, including `--help`.
@@ -276,7 +291,7 @@ export function createCliRunner(options: CliRunnerOptions): CliRunner {
     const first = rest[0];
     const commandOwnsFlags = first !== undefined && !first.startsWith("-");
     if (!commandOwnsFlags && (rest.includes("--help") || rest.includes("-h"))) {
-      renderHelp(cli.getHelp(resolvedName));
+      renderHelp(await rawCommandHelp(command, resolvedName));
       return 0;
     }
 

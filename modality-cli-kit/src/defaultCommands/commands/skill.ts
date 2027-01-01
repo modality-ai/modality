@@ -6,7 +6,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { REFERENCE_CLI_ARG_NAME } from "@modality-counter/core";
 import { z } from "zod";
 
 import { bold, dim, example, header } from "../../help/colors";
@@ -118,8 +117,8 @@ const COUNTER_OWNED_FLAGS = ["--help", "--json", "--refs"];
  * REASON: workaround for Counter 3.0.5 advertising `--ref` but only loading references from
  * `--reference`; proper fix: make Counter read `--ref`, then remove this function.
  */
-function toCounterArgs(args: string[]): string[] {
-  const flag = `--${REFERENCE_CLI_ARG_NAME}`;
+function toCounterArgs(args: string[], referenceArg: string): string[] {
+  const flag = `--${referenceArg}`;
   return args.map((arg) =>
     arg === flag || arg.startsWith(`${flag}=`) ? `--reference${arg.slice(flag.length)}` : arg,
   );
@@ -133,18 +132,19 @@ function toCounterArgs(args: string[]): string[] {
 const REFS_DESCRIPTION = "List the method's references";
 const REFERENCE_DESCRIPTION = "Print one reference by name";
 
-const COMMAND_PARAMS: MethodParameters = {
+const commandParams = (referenceArg: string): MethodParameters => ({
   refs: { type: "boolean", description: REFS_DESCRIPTION },
-  [REFERENCE_CLI_ARG_NAME]: { type: "string", description: REFERENCE_DESCRIPTION },
-};
+  [referenceArg]: { type: "string", description: REFERENCE_DESCRIPTION },
+});
 
 /**
  * REASON: The help generator reads this schema to list the flags under Options. The runner never
- * validates against it; `validate` checks raw argv against the named method's parameters.
+ * validates against it; `validate` checks raw argv against the named method's parameters. Core owns
+ * the name of the reference flag and takes about 80 ms to load, so that flag is added only when the
+ * command's own help is shown.
  */
 const SKILL_OPTIONS_SCHEMA = z.object({
   refs: z.boolean().optional().describe(REFS_DESCRIPTION),
-  [REFERENCE_CLI_ARG_NAME]: z.string().optional().describe(REFERENCE_DESCRIPTION),
 });
 
 /**
@@ -213,7 +213,7 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
 
       const declared: MethodParameters | undefined = (await mdx.readMdxYaml(item.filePath))?.method
         ?.usage?.parameters;
-      accepted = { ...COMMAND_PARAMS, ...declared };
+      accepted = { ...commandParams(counter.REFERENCE_CLI_ARG_NAME), ...declared };
       schema = buildMethodParamsSchema(accepted);
     } catch (error) {
       // REASON: An unreadable file or a bad parameters block is an authoring mistake in the
@@ -255,7 +255,14 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
     ].join("\n");
   }
 
-  return markRawArgv({
+  const loadHelpSchema = async () => {
+    const { REFERENCE_CLI_ARG_NAME } = await importCounter();
+    return SKILL_OPTIONS_SCHEMA.extend({
+      [REFERENCE_CLI_ARG_NAME]: z.string().optional().describe(REFERENCE_DESCRIPTION),
+    });
+  };
+
+  const command: CLICommand = {
     name,
     // REASON: The help generator renders this in the command index, so it stays on one line.
     description: "Print skill text for a Counter method",
@@ -321,7 +328,9 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
 
       const run = () =>
         withoutAnsi(() =>
-          counter.toCounterCLI(methodsDir, { cliName, command: name })(toCounterArgs(methodArgs)),
+          counter.toCounterCLI(methodsDir, { cliName, command: name })(
+            toCounterArgs(methodArgs, counter.REFERENCE_CLI_ARG_NAME),
+          ),
         );
 
       // INFO: A leading flag, or no method at all, goes to Counter, which answers with the method
@@ -341,5 +350,6 @@ export function createSkillCommand(options: SkillCommandOptions): CLICommand {
 
       return run();
     },
-  });
+  };
+  return markRawArgv(command, loadHelpSchema);
 }

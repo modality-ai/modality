@@ -10,7 +10,7 @@ import { resolveGlobalOptions } from "./globalOptions";
 import { outputFormatEnvNames, type OutputFormat } from "../output/output";
 import { createCommandRegistry, ownAliases } from "./registry";
 import { defaultCommandsFor } from "../defaultCommands";
-import { markRawArgv, takesRawArgv } from "../defaultCommands/internal";
+import { helpSchemaLoader, markRawArgv, takesRawArgv } from "../defaultCommands/internal";
 import type { CliRunnerOptions } from "./createCliRunner";
 
 /**
@@ -103,7 +103,7 @@ export function resolveRunnerCli(options: HelpCliOptions) {
   for (const command of defaults) {
     if (!takesRawArgv(command)) continue;
     const registered = registry.get(command.name!);
-    if (registered) markRawArgv(registered);
+    if (registered) markRawArgv(registered, helpSchemaLoader(command));
   }
 
   // `buildCliFromTools` reads aliases off each command object, so project them
