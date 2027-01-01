@@ -1,27 +1,20 @@
-/**
- * CLI help text generator — composable, reusable across CLIs.
- *
- * Public API: {@link getHelp} is the unified entry point for all help output.
- *
- * Internal helpers render global and per-command human-formatted help.
- */
+/** INFO: Renders global and per-command help. `getHelp` is the entry point for both formats. */
 
 import { z } from "zod";
 import * as c from "./colors";
 import { padName, padVisible, flagPad, Lines, DEFAULT_COL_NAME_WIDTH } from "./formatter";
 import { schemaToCliOptions, buildKeyMap } from "./zod-cli";
-import { optionFlags } from "./validator";
-import type { CLICommand, HelpConfig, Option, GetHelpOptions, HelpFormat } from "./types";
+import { DEFAULT_GLOBAL_FLAGS, optionFlags } from "./validator";
+import type { CLICommand, HelpConfig, Option, GetHelpOptions } from "./types";
 
 /**
- * Resolve a command's options + positionals for display.
+ * INFO: Options and positionals to show for a command. Options come only from its `inputSchema`, and
+ * explicit `positionals` win because they can describe sub-commands, which a schema cannot.
  *
- * Options are always derived from the command's Zod `inputSchema`
- * (+ `positionalKeys`/`keyMap`) — a command without a schema has no flags of
- * its own. Explicit `positionals` win over schema-derived ones (used for
- * sub-command style entries that a Zod object can't express).
+ * REASON: `globalOptions` is needed because the parser ignores an alias that is a global flag, so
+ * help must not list it.
  */
-function cliSurface(cmd: CLICommand): { options: Option[]; positionals: Option[] } {
+function cliSurface(cmd: CLICommand, globalOptions: Option[] = []): { options: Option[]; positionals: Option[] } {
   const explicitPositionals = cmd.positionals ?? [];
   if (!(cmd.inputSchema instanceof z.ZodObject)) {
     return { options: [], positionals: explicitPositionals };
@@ -30,6 +23,7 @@ function cliSurface(cmd: CLICommand): { options: Option[]; positionals: Option[]
   const derived = schemaToCliOptions(
     cmd.inputSchema as z.ZodObject<Record<string, z.ZodType>>,
     buildKeyMap(cmd.positionalKeys, cmd.keyMap),
+    [...DEFAULT_GLOBAL_FLAGS, ...optionFlags(globalOptions)],
   );
   return {
     options: derived.options,
@@ -39,23 +33,14 @@ function cliSurface(cmd: CLICommand): { options: Option[]; positionals: Option[]
   };
 }
 
-/**
- * Render one positional-argument line: `<name>   description`.
- * Shared by the command index and per-command help so both stay in sync.
- */
+/** INFO: Line format is `<name>   description`. */
 function renderPositional(pos: Option, indent: string): string {
   const name = c.arg(`<${pos.flag}>`);
   const pad = flagPad(pos.flag.length + 2, false);
   return `${indent}${name}${pad}${c.dim(pos.desc)}`;
 }
 
-// ── Option rendering ───────────────────────────────────────────────────────
-
-/**
- * Render a single option line for the detailed view.
- *
- *   --config <file>          Path to configuration file
- */
+/** INFO: Line format is `--config <file>   Path to configuration file`. */
 function renderOption(opt: Option, compact: boolean): string {
   const flag = `${c.opt(opt.flag)}${opt.arg ? " " + c.arg(opt.arg) : ""}`;
   const flagWidth = opt.flag.length + (opt.arg ? 1 + opt.arg.length : 0);
@@ -63,19 +48,9 @@ function renderOption(opt: Option, compact: boolean): string {
   return `    ${flag}${pad}${c.dim(opt.desc)}`;
 }
 
-// ── Command rendering ─────────────────────────────────────────────────────
-
 /**
- * Render one command entry for the global help index.
- *
- * Compact mode (used inside the command list):
- *   price              K 線進場價建議
- *   --timeframe <TF>   週期
- *
- * Non-compact renders the options as well:
- *   price              K 線進場價建議
- *     --timeframe <TF>  週期
- *     --lookback <N>    觀察窗
+ * INFO: Entry for a command list. Compact gives one line with the name and summary; otherwise the
+ * positionals and options follow on their own lines.
  */
 export function renderCLICommand(
   cmd: CLICommand,
@@ -85,11 +60,9 @@ export function renderCLICommand(
   const nameCol = c.cmd(padName(cmd.name ?? "", colNameWidth));
 
   if (compact) {
-    // Single-line: name + summary only
     return `  ${nameCol}${c.dim(cmd.summary ?? "")}`;
   }
 
-  // Non-compact: name + summary + positionals + options below
   const { options, positionals } = cliSurface(cmd);
   const lines = new Lines();
   lines.push(`  ${nameCol}${c.dim(cmd.summary ?? "")}`);
@@ -102,28 +75,7 @@ export function renderCLICommand(
   return lines.flush();
 }
 
-// ── Global help ────────────────────────────────────────────────────────────
-
-/**
- * Generate the main help page listing all commands.
- *
- * ```text
- * web-cli — Browser automation toolkit
- *
- * Usage: web-cli <command> [options]
- *
- * Commands:
- *   open              Navigate to a URL
- *   click             Click on an element
- *   ...
- *
- * Global Options:
- *   --help, -h        Show this help message
- *
- * Examples:
- *   web-cli open https://example.com
- * ```
- */
+/** INFO: Global help: usage, commands, global options, examples and footer, in that order. */
 function generateHelp(config: HelpConfig): string {
   const {
     cliName,
@@ -140,8 +92,8 @@ function generateHelp(config: HelpConfig): string {
     ? [...commands].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))
     : commands;
 
-  // Auto-size the name column to the longest command name (+2 gap) so long
-  // names never collide with their summary; explicit colNameWidth wins.
+  // REASON: The column fits the longest name plus a 2-character gap, so a long name never runs into
+  // its summary.
   const nameWidth =
     colNameWidth ??
     Math.max(
@@ -191,34 +143,17 @@ function generateHelp(config: HelpConfig): string {
   return out.flush();
 }
 
-// ── Command-specific help ──────────────────────────────────────────────────
-
 /**
- * Generate detailed help for a single CLI command (internal — use {@link getHelp}).
+ * INFO: Help for one command: usage, arguments, routes, options and examples, in that order.
  *
- * ```text
- * web-cli open — Navigate to a URL
- *
- * Usage:  web-cli open <url> [options]
- *
- * Options:
- *   --wait-until <condition>  Wait: load, domcontentloaded, networkidle
- *   --help, -h                Show this help message
- *
- * Examples:
- *   web-cli open https://example.com
- * ```
- *
- * @param cliName       CLI binary name
- * @param command       The CLICommand metadata
- * @param globalOptions Optional global options to append to the options list
+ * @param globalOptions  Listed after the command's own options.
  */
 function generateCommandHelp(
   cliName: string,
   command: CLICommand,
   globalOptions?: Option[],
 ): string {
-  const { options, positionals } = cliSurface(command);
+  const { options, positionals } = cliSurface(command, globalOptions);
   const out = new Lines();
   out.push("");
   out.push(`${c.bold(`${cliName} ${command.name}`)} ${c.dim(`— ${command.summary ?? ""}`)}`);
@@ -254,10 +189,8 @@ function generateCommandHelp(
     out.push("");
   }
 
-  // Options — command's own options render first and win over global ones;
-  // any global option whose flags are all already documented is skipped
-  // (e.g. a schema `json` field vs the global `--json`, or `--help` supplied
-  // in globalOptions vs the built-in fallback line).
+  // REASON: A command's own option wins over a global one, so a global option is skipped when all of
+  // its flags are already listed, such as `--json` for a command with a `json` field.
   const hasOwnOptions = options.length > 0;
   const hasGlobalOptions = globalOptions && globalOptions.length > 0;
 
@@ -272,12 +205,11 @@ function generateCommandHelp(
     if (hasGlobalOptions) {
       for (const opt of globalOptions!) {
         const tokens = optionFlags([opt]);
-        if (tokens.every((t) => seen.has(t))) continue; // duplicate of an own option
+        if (tokens.every((t) => seen.has(t))) continue;
         out.push(renderOption(opt, false));
         for (const t of tokens) seen.add(t);
       }
     }
-    // Still show --help for commands where nothing else documents it
     if (!seen.has("--help")) {
       out.push(renderOption({ flag: "--help, -h", desc: "Show this help message" }, false));
     }
@@ -296,15 +228,11 @@ function generateCommandHelp(
   return out.flush();
 }
 
-// ── Free-form section helpers ─────────────────────────────────────────────
-
 /**
- * Render an arbitrary command listing section.
- * Useful for categorized help (e.g. "Navigation Commands:", "Debugging Commands:").
+ * INFO: Renders a titled command list, for help grouped by category.
  *
- * @param heading   Section heading (e.g. "Navigation Commands:")
- * @param entries   Array of `{ cmd, args?, desc }` tuples
- * @param colWidth  Command name column width (default: 16)
+ * @param heading   Section title, e.g. `"Navigation Commands:"`.
+ * @param colWidth  Width of the command column in characters.
  */
 export function renderSection(
   heading: string,
@@ -322,16 +250,11 @@ export function renderSection(
   return lines.flush();
 }
 
-// ── Unified help (human + JSON) ──────────────────────────────────────────────
-
-/**
- * Build a plain-object representation of a single command, suitable for
- * both JSON serialization and programmatic introspection.
- */
 function commandToJSON(
   cmd: CLICommand,
+  globalOptions?: Option[],
 ) {
-  const { options, positionals } = cliSurface(cmd);
+  const { options, positionals } = cliSurface(cmd, globalOptions);
 
   const obj: Record<string, unknown> = {
     name: cmd.name,
@@ -360,9 +283,6 @@ function commandToJSON(
   return obj;
 }
 
-/**
- * Render help as a JSON string (structured command metadata).
- */
 function getHelpJSON(options: GetHelpOptions): string {
   const { cliName, command, commands, globalOptions, globalExamples, sorted } = options;
 
@@ -373,7 +293,7 @@ function getHelpJSON(options: GetHelpOptions): string {
     }
     return JSON.stringify({
       cliName,
-      command: commandToJSON(cmd),
+      command: commandToJSON(cmd, globalOptions),
     }, null, 2);
   }
 
@@ -383,7 +303,7 @@ function getHelpJSON(options: GetHelpOptions): string {
 
   const payload: Record<string, unknown> = {
     cliName,
-    commands: list.map((cmd) => commandToJSON(cmd)),
+    commands: list.map((cmd) => commandToJSON(cmd, globalOptions)),
   };
 
   if (globalExamples?.length) {
@@ -397,21 +317,13 @@ function getHelpJSON(options: GetHelpOptions): string {
 }
 
 /**
- * Unified help entry point — generate help text in human-readable or JSON format.
+ * INFO: Renders help for one command when `command` is set, and global help otherwise. An unknown
+ * command gives an error message in the chosen format instead of throwing.
  *
- * ## Usage
- *
+ * @example
  * ```ts
- * import { getHelp } from "modality-cli-kit";
- *
- * // Global help
- * console.log(getHelp({ cliName: "my-cli", commands }));
- *
- * // Per-command help
- * console.log(getHelp({ cliName: "my-cli", commands, command: "open" }));
- *
- * // JSON format
- * console.log(getHelp({ cliName: "my-cli", commands, format: "json" }));
+ * getHelp({ cliName: "my-cli", commands });
+ * getHelp({ cliName: "my-cli", commands, command: "open", format: "json" });
  * ```
  */
 export function getHelp(options: GetHelpOptions): string {
@@ -421,7 +333,6 @@ export function getHelp(options: GetHelpOptions): string {
     return getHelpJSON(options);
   }
 
-  // ── human format ──────────────────────────────────────────────────────────
   if (command) {
     const cmd = options.commands.find((c) => c.name === command);
     if (!cmd) return `Unknown command: "${command}"\n`;

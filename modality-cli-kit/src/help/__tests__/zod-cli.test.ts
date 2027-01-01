@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, spyOn } from "bun:test";
 import { z } from "zod";
 import {
   autoDefault,
@@ -17,6 +17,9 @@ import {
 } from "../zod-cli";
 import type { Option, CLICommand } from "../types";
 import { makeCmd } from "./helpers";
+import { rejectUnknownFlags } from "../validator";
+import { getHelp } from "../generator";
+import { buildCliFromTools } from "../cli-builder";
 import * as helpIndex from "../index";
 
 // ── inferOptionType ──────────────────────────────────────────────────
@@ -1481,5 +1484,184 @@ describe("public barrel exports (help/index)", () => {
 
   test("re-exports resolveAiToolCommand from the source", () => {
     expect(helpIndex.resolveAiToolCommand).toBe(resolveAiToolCommand);
+  });
+});
+
+describe("positionals of commands from buildCliFromTools", () => {
+  const shape = { user_id: z.string(), dataDir: z.string().optional() };
+  const validate = (fields: Partial<CLICommand>, args: string[]) => {
+    const tool = { name: "show", description: "Show", inputSchema: z.object(shape), ...fields };
+    const { commands } = buildCliFromTools([tool], { cliName: "x", tagline: "" });
+    return validateCLICommandArgs(commands[0], args);
+  };
+  const expected = { data: { user_id: "bob", dataDir: "/tmp" }, warnings: [] };
+
+  test("snake_case and camelCase keys are filled", () => {
+    expect(validate({ positionalKeys: ["user_id", "dataDir"] }, ["bob", "/tmp"])).toEqual(expected);
+  });
+
+  test("a renamed positional is filled", () => {
+    const keyMap = { user_id: { flag: "--user" } };
+    expect(validate({ positionalKeys: ["user_id", "dataDir"], keyMap }, ["bob", "/tmp"])).toEqual(expected);
+  });
+
+  test("`position` sets the order", () => {
+    const keyMap = { user_id: { position: 1 }, dataDir: { position: 0 } };
+    expect(validate({ keyMap }, ["/tmp", "bob"])).toEqual(expected);
+  });
+});
+
+describe("keyMap flag and aliases", () => {
+  const command = (shape: z.ZodRawShape, keyMap: CLICommand["keyMap"]): CLICommand =>
+    makeCmd({ name: "read", summary: "Read", inputSchema: z.object(shape), keyMap });
+  const flagsInHelp = (cmd: CLICommand) =>
+    schemaToCliOptions(cmd.inputSchema as z.ZodObject<Record<string, z.ZodType>>, cmd.keyMap).options.map((o) => o.flag);
+
+  const captureStderr = <T>(run: () => T): { result: T; errors: unknown[] } => {
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      return { result: run(), errors: spy.mock.calls.map(([message]) => message) };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  test.each(["--file a", "-f a", "-f=a", "--path a"])(
+    "every name sets the field: %s",
+    (line) => {
+      const args = line.split(" ");
+      const cmd = command({ file: z.string() }, { file: { aliases: ["f", "--path"] } });
+      expect(validateCLICommandArgs(cmd, args)).toEqual({ data: { file: "a" }, warnings: [] });
+      expect(rejectUnknownFlags(cmd, args)).toEqual([]);
+    },
+  );
+
+  test("help lists aliases after the main flag", () => {
+    const cmd = command({ file: z.string() }, { file: { aliases: ["f", "path"] } });
+    expect(flagsInHelp(cmd)).toEqual(["--file, -f, --path"]);
+  });
+
+  test("an alias reaches a camelCase key and supports --no-", () => {
+    const cmd = command({ dryRun: z.boolean().optional() }, { dryRun: { aliases: ["n", "preview"] } });
+    expect(validateCLICommandArgs(cmd, ["-n"]).data).toEqual({ dryRun: true });
+    expect(validateCLICommandArgs(cmd, ["--no-preview"]).data).toEqual({ dryRun: false });
+  });
+
+  test("short aliases are case-sensitive", () => {
+    const cmd = command(
+      { file: z.string().optional(), force: z.boolean().optional() },
+      { file: { aliases: ["f"] }, force: { aliases: ["F"] } },
+    );
+    expect(validateCLICommandArgs(cmd, ["-F", "-f", "a"]).data).toEqual({ file: "a", force: true });
+  });
+
+  test.each([["-o"], ["--output"], ["--output, -o"]])("the parser accepts flag: %s", (flag) => {
+    const cmd = command({ out: z.string() }, { out: { flag } });
+    for (const name of [...flag.split(", "), "--out"]) {
+      expect(validateCLICommandArgs(cmd, [name, "a"])).toEqual({ data: { out: "a" }, warnings: [] });
+    }
+    expect(flagsInHelp(cmd)).toEqual([flag]);
+  });
+
+  test.each([
+    ["--destinatoin", "--destination"],
+    ["--output_dri", "--output_dir"],
+    ["--targetFlie", "--targetFile"],
+  ])("a mistyped alias is suggested as declared: %s", (typed, expected) => {
+    const cmd = command(
+      { file: z.string().optional() },
+      { file: { aliases: ["destination", "output_dir", "targetFile"] } },
+    );
+    expect(validateCLICommandArgs(cmd, [typed, "a"]).warnings[0]).toContain(
+      `Did you mean ${expected}?`,
+    );
+    expect(validateCLICommandArgs(cmd, [expected, "a"]).warnings).toEqual([]);
+  });
+
+  test("another field's name beats an alias, in help and parsing", () => {
+    const cmd = command(
+      { file: z.string().optional(), f: z.string().optional() },
+      { file: { aliases: ["f"] } },
+    );
+    const { result, errors } = captureStderr(() => validateCLICommandArgs(cmd, ["-f", "a"]));
+    expect(result).toEqual({ data: { f: "a" }, warnings: [] });
+    expect(errors).toEqual([
+      '[flags] Warning: alias "-f" of "file" is already another flag — alias ignored',
+    ]);
+    expect(flagsInHelp(cmd)).toEqual(["--file", "-f"]);
+  });
+
+  test("the first field to claim an alias keeps it", () => {
+    const cmd = command(
+      { file: z.string().optional(), format: z.string().optional() },
+      { file: { aliases: ["f"] }, format: { aliases: ["f"] } },
+    );
+    const { result, errors } = captureStderr(() => validateCLICommandArgs(cmd, ["-f", "a"]));
+    expect(result.data).toEqual({ file: "a" });
+    expect(errors).toHaveLength(1);
+    expect(flagsInHelp(cmd)).toEqual(["--file, -f", "--format"]);
+  });
+
+  test("global flags cannot be taken by an alias", () => {
+    const cmd = command({ host: z.string().optional() }, { host: { aliases: ["h", "json", "v"] } });
+    const { errors } = captureStderr(() => validateCLICommandArgs(cmd, [], ["--v"]));
+    expect(errors).toHaveLength(3);
+  });
+
+  test.each(["human", "json"] as const)("%s help omits an alias that is a custom global flag", (format) => {
+    const cmd = command({ url: z.string().optional() }, { url: { aliases: ["cdp", "u"] } });
+    const help = getHelp({
+      cliName: "x",
+      commands: [cmd],
+      command: "read",
+      format,
+      globalOptions: [{ flag: "--cdp", arg: "<url>", desc: "Browser endpoint" }],
+    });
+    expect(help).toContain("--url, -u");
+    expect(help).not.toContain("--url, --cdp");
+    if (format === "human") expect(help).toContain("Browser endpoint");
+  });
+
+  test("help falls back to the schema name when `flag` is taken", () => {
+    const cmd = command(
+      { file: z.string().optional(), f: z.string().optional() },
+      { file: { flag: "-f" } },
+    );
+    expect(flagsInHelp(cmd)).toEqual(["--file", "-f"]);
+  });
+
+  test("an alias cannot take the --no- form of another flag", () => {
+    const cmd = command(
+      { color: z.boolean().optional(), plain: z.boolean().optional() },
+      { plain: { aliases: ["no-color"] } },
+    );
+    const { result, errors } = captureStderr(() => validateCLICommandArgs(cmd, ["--no-color"]));
+    expect(result.data).toEqual({ color: false });
+    expect(errors).toHaveLength(1);
+  });
+
+  test("a hyphenated `flag` without dashes keeps its full name", () => {
+    const cmd = command({ file: z.string().optional() }, { file: { flag: "file-path" } });
+    expect(validateCLICommandArgs(cmd, ["--file-path", "a"])).toEqual({ data: { file: "a" }, warnings: [] });
+    expect(validateCLICommandArgs(cmd, ["--path", "a"]).warnings).toHaveLength(1);
+    expect(flagsInHelp(cmd)).toEqual(["--file-path"]);
+  });
+
+  test("rejectUnknownFlags accepts the schema name next to `flag`", () => {
+    const cmd = command({ out: z.string().optional() }, { out: { flag: "--output" } });
+    expect(rejectUnknownFlags(cmd, ["--out", "a", "--output", "b"])).toEqual([]);
+  });
+
+  test("object-level refinements still run", () => {
+    const cmd = makeCmd({
+      name: "paired",
+      summary: "Paired",
+      inputSchema: z
+        .object({ stop: z.string().optional(), target: z.string().optional() })
+        .refine((v) => !v.stop === !v.target, { message: "give both" }),
+      keyMap: { stop: { aliases: ["s"] }, target: { aliases: ["t"] } },
+    });
+    expect(validateCLICommandArgs(cmd, ["-s", "1"]).warnings).toEqual(["give both"]);
+    expect(validateCLICommandArgs(cmd, ["-s", "1", "-t", "2"]).warnings).toEqual([]);
   });
 });

@@ -1,28 +1,18 @@
-/**
- * CLI flag validation toolkit.
- *
- * Provides fuzzy-matching unknown-flag detection so users get
- * "Unknown flag --confg. Did you mean --config?" instead of silent failure.
- */
+/** INFO: Reports unknown flags with a suggestion, e.g. `Unknown flag --confg. Did you mean --config?`. */
 
 import { z } from "zod";
 import type { CLICommand, Option } from "./types";
-import { schemaToCliOptions } from "./zod-cli";
+import { derivedFlag, schemaToCliOptions } from "./zod-cli";
 import { resolveGlobalOptions } from "../lib/globalOptions";
 
-// ── Levenshtein distance ───────────────────────────────────────────────────
-
-/**
- * Compute Levenshtein edit distance between two strings.
- * Used for fuzzy flag matching.
- */
+/** INFO: Number of single-character insertions, deletions and substitutions that turn `a` into `b`. */
 export function levenshtein(a: string, b: string): number {
   const an = a.length;
   const bn = b.length;
   if (an === 0) return bn;
   if (bn === 0) return an;
 
-  // Use two-row technique for O(n) space
+  // REASON: Only the previous row is needed, so two rows are kept instead of the whole matrix.
   let prev = new Uint32Array(bn + 1);
   let curr = new Uint32Array(bn + 1);
 
@@ -33,9 +23,9 @@ export function levenshtein(a: string, b: string): number {
     for (let j = 1; j <= bn; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
       curr[j] = Math.min(
-        curr[j - 1]! + 1,     // insertion
-        prev[j]! + 1,         // deletion
-        prev[j - 1]! + cost,  // substitution
+        curr[j - 1]! + 1,
+        prev[j]! + 1,
+        prev[j - 1]! + cost,
       );
     }
     [prev, curr] = [curr, prev];
@@ -44,13 +34,9 @@ export function levenshtein(a: string, b: string): number {
   return prev[bn]!;
 }
 
-// ── Fuzzy suggestion helper ─────────────────────────────────────────
-
 /**
- * Find the closest fuzzy match for an unknown input within a set of candidates.
- * Returns `null` when no candidate is close enough.
- *
- * Used for "Unknown flag --confg. Did you mean --config?" suggestions.
+ * INFO: Returns the closest candidate, or null when it differs by more than 3 characters or by more
+ * than half the length of the input.
  */
 export function fuzzySuggestion(input: string, candidates: string[]): string | null {
   let bestDist = Infinity;
@@ -68,16 +54,11 @@ export function fuzzySuggestion(input: string, candidates: string[]): string | n
   return bestDist <= maxDist ? best : null;
 }
 
-// ── Default global flags ────────────────────────────────────────────────
-
 /**
- * Global flags accepted by all commands unless overridden — help, plus one per
- * default global option. Derived from {@link resolveGlobalOptions} so the flags
- * validation accepts and the flags help renders cannot drift apart.
+ * INFO: Flags every command accepts: help, plus one per default global option. `--jsonl` is not one
+ * of them, so a CLI that supports it passes it through `extraFlags`.
  *
- * `--jsonl` is NOT included here — it was removed as a hardcoded global flag.
- * Projects that still need `--jsonl` recognition should pass it via the
- * `extraFlags` parameter of `rejectUnknownFlags` / `validateCLICommandArgs`.
+ * REASON: They come from `resolveGlobalOptions` so that validation and help cannot disagree.
  */
 export const DEFAULT_GLOBAL_FLAGS = new Set([
   "--help",
@@ -85,29 +66,20 @@ export const DEFAULT_GLOBAL_FLAGS = new Set([
   ...Object.keys(resolveGlobalOptions(undefined, undefined).shape).map((k) => `--${k}`),
 ]);
 
-// ── Known-flag extraction ─────────────────────────────────────────────────
-
 /**
- * Flatten an `Option[]` into its flag strings, splitting combined
- * declarations like `"--help, -h"` into individual flags.
- *
- * Useful for feeding a shared global `Option[]` into the `extraFlags`
- * parameter of `knownFlags()` / `rejectUnknownFlags()`:
- *
- * ```ts
- * const warnings = rejectUnknownFlags(null, argv, optionFlags(globalOptions));
- * ```
+ * INFO: Lists every flag in the options, splitting `"--help, -h"` into `--help` and `-h`. The result
+ * can be passed as `extraFlags` to `knownFlags` or `rejectUnknownFlags`.
  */
 export function optionFlags(options: Option[]): string[] {
   return options.flatMap((o) => o.flag.match(/--?[\w][\w-]*/g) ?? [o.flag]);
 }
 
 /**
- * Extract the set of known flags for a command.
+ * INFO: Flags a command accepts, e.g. `["--help", "-h", "--config", "--json"]`, plus the bare names
+ * of its `positionals`.
  *
- * @param command     The command descriptor (or `null`/`undefined` for top-level)
- * @param extraFlags  Additional global flags beyond the defaults
- * @returns           Array of flag strings (e.g. `["--help", "-h", "--config", "--json"]`)
+ * @param command     Null or undefined gives only the global flags.
+ * @param extraFlags  Global flags accepted in addition to the defaults.
  */
 export function knownFlags(
   command: CLICommand | null | undefined,
@@ -117,25 +89,30 @@ export function knownFlags(
   if (extraFlags) for (const f of extraFlags) flags.add(f);
 
   if (command) {
-    // A command's flags are derived from its Zod `inputSchema` — the same way
-    // help generation derives them. Positional entries contribute their bare
-    // names (e.g. sub-command style "list", "show <id>").
+    // REASON: Flags come from `inputSchema` through the same function help uses, so both agree.
     const options: Option[] = [...(command.positionals ?? [])];
     if (command.inputSchema instanceof z.ZodObject) {
       options.push(
         ...schemaToCliOptions(
           command.inputSchema,
           command.keyMap,
+          flags,
         ).options,
       );
+      // REASON: The parser still accepts the schema key's own name when `flag` renames it in help.
+      for (const key of Object.keys(command.inputSchema.shape)) {
+        const override = command.keyMap?.[key];
+        if (override?.flag && !override.hidden && override.position === undefined) {
+          flags.add(derivedFlag(key));
+        }
+      }
     }
 
     for (const option of options) {
       if (option.flag.startsWith("-")) {
-        // Split combined declarations ("--help, -h") into individual flags
         for (const f of optionFlags([option])) flags.add(f);
       } else {
-        // Bare positional names (e.g. "list", "show <id>")
+        // INFO: A sub-command entry such as `show <id>` is known by its first word.
         flags.add(option.flag.split(" ")[0]!);
       }
     }
@@ -144,18 +121,12 @@ export function knownFlags(
   return [...flags];
 }
 
-// ── Unknown-flag rejection ─────────────────────────────────────────────────
-
 /**
- * Validate CLI args against known flags for a command.
- * Returns human-readable warning lines for any unknown flags.
+ * INFO: Returns one warning per unknown flag; an empty array means there is no problem. Tokens after
+ * `--` are positionals and are not checked.
  *
- * A `--` token ends flag processing (args after `--` are positional).
- *
- * @param command     The command descriptor (or `null`/`undefined` for top-level)
- * @param args        The raw argument tokens to validate
- * @param extraFlags  Additional global flags (e.g. "--format")
- * @returns           Array of warning strings (empty = no issues)
+ * @param command     Null or undefined accepts only the global flags.
+ * @param extraFlags  Global flags accepted in addition to the defaults, e.g. `["--format"]`.
  */
 export function rejectUnknownFlags(
   command: CLICommand | null | undefined,
@@ -165,7 +136,6 @@ export function rejectUnknownFlags(
   const known = knownFlags(command, extraFlags);
   const warnings: string[] = [];
 
-  // Pre-filter long flags once for fuzzy matching
   const longKnown = known.filter((k) => k.startsWith("--"));
 
   let ended = false;
@@ -178,27 +148,25 @@ export function rejectUnknownFlags(
 
     if (!arg.startsWith("-")) continue;
 
-    // Strip inline value for comparison: --flag=value → --flag
     const eqIdx = arg.indexOf("=");
     const flag = eqIdx !== -1 ? arg.slice(0, eqIdx) : arg;
 
     if (known.includes(flag)) continue;
 
-    // --no-<flag> negation: strip prefix and check base flag exists
+    // INFO: `--no-cache` is known when `--cache` is.
     if (flag.startsWith("--no-")) {
       const baseFlag = "--" + flag.slice(5);
       if (known.includes(baseFlag)) continue;
     }
 
-    // Short flags (single dash, -- is false) are not supported
+    // REASON: A one-letter flag is too short for a useful fuzzy match, so help is suggested instead.
     if (!flag.startsWith("--")) {
       warnings.push(
-        `Unknown flag ${arg}. Use --help to see available options (short flags not supported).`,
+        `Unknown flag ${arg}. Use --help to see available options.`,
       );
       continue;
     }
 
-    // Long flag: try fuzzy match
     const match = fuzzySuggestion(flag, longKnown);
     const suffix = match ? `. Did you mean ${match}?` : "";
     warnings.push(`Unknown flag ${arg}${suffix}`);
@@ -207,15 +175,15 @@ export function rejectUnknownFlags(
   return warnings;
 }
 
-// ── Convenience: build the CLI-level rejection dispatcher ──────────────────
-
 type CLICommandMap = Record<string, CLICommand>;
 
 /**
- * Create a flag-rejection function for a full CLI with many commands.
+ * INFO: Returns a `rejectUnknownFlags` that looks up the command by name. An unknown name is checked
+ * against the global flags only.
  *
+ * @example
  * ```ts
- * const reject = buildFlagRejector(subcommands);
+ * const reject = buildFlagRejector(commands);
  * const warnings = reject("price", process.argv.slice(3));
  * ```
  */

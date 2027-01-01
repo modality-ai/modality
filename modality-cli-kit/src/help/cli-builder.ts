@@ -1,43 +1,23 @@
 /**
- * Build CLI commands, help config, and validation helpers from AITool definitions.
- *
- * Given a collection of tools (each with a name, description, and Zod inputSchema),
- * this function derives `CLICommand[]` and a `HelpConfig` that can be fed directly
- * to `getHelp()`, `rejectUnknownFlags()`, and other kit functions.
- *
- * Per-tool CLI metadata (which schema fields are positional, command aliases,
- * usage examples, flag name overrides) can be embedded on each tool object
- * via the `CLICommand` interface fields (positionalKeys, keyMap, examples, aliases).
+ * INFO: Turns AI tools, each with a name, description and Zod `inputSchema`, into CLI commands and
+ * help. CLI details such as `positionalKeys`, `keyMap`, `aliases` and `examples` sit on each tool.
  *
  * @example
  * ```ts
- * import { buildCliFromTools } from "modality-cli-kit";
- * import { z } from "zod";
+ * const cli = buildCliFromTools(
+ *   [
+ *     {
+ *       name: "click",
+ *       description: "Click on an element",
+ *       inputSchema: z.object({ selector: z.string().describe("CSS selector") }),
+ *       positionalKeys: ["selector"],
+ *     },
+ *   ],
+ *   { cliName: "my-cli", tagline: "My toolkit" },
+ * );
  *
- * const tools = [
- *   {
- *     name: "click",
- *     description: "Click on an element",
- *     inputSchema: z.object({
- *       selector: z.string().describe("CSS selector"),
- *       force: z.boolean().optional().describe("Force click"),
- *     }),
- *     positionalKeys: ["selector"],
- *     examples: ["my-cli click .btn"],
- *   },
- * ];
- *
- * const cli = buildCliFromTools(tools, {
- *   cliName: "my-cli",
- *   tagline: "My awesome CLI",
- *   globalOptionsSchema: z.object({
- *     verbose: z.boolean().optional().describe("Show verbose output"),
- *   }),
- * });
- *
- * console.log(cli.getHelp());           // global help
- * console.log(cli.getHelp("click"));    // click help
- * cli.createFlagRejector()("click", ["--unknown"]);  // ["Unknown flag --unknown"]
+ * cli.getHelp("click");
+ * cli.createFlagRejector()("click", ["--unknown"]); // ["Unknown flag --unknown"]
  * ```
  */
 import { z } from "zod";
@@ -46,80 +26,41 @@ import { schemaToCliOptions, toKebab, buildKeyMap } from "./zod-cli";
 import { getHelp } from "./generator";
 import { buildFlagRejector } from "./validator";
 
-/**
- * Options for `buildCliFromTools` — all `HelpConfig` fields (except the
- * derived `commands`/`globalOptions`) pass through to the help page.
- */
+/** INFO: The `HelpConfig` fields here are passed on to the help page unchanged. */
 export interface BuildCliFromToolsOptions
   extends Omit<HelpConfig, "commands" | "globalOptions"> {
-  /**
-   * Zod schema for global CLI flags.
-   * Each field becomes an `Option` in the global options section.
-   * Flags like `--help`, `-h`, `--json` are always included by default.
-   */
+  /** INFO: Global flags, listed in their own section of help. Only the fields given here are listed. */
   globalOptionsSchema?: z.ZodObject<Record<string, z.ZodType>>;
   /**
-   * Per-field overrides for the global flags derived from
-   * `globalOptionsSchema` — the same `KeyOverride` shape a command uses for its
-   * own fields. Without it a value placeholder is derived from the key
-   * (`--cdp <cdp>`); with `{ cdp: { arg: "<url>" } }` help reads `--cdp <url>`.
+   * INFO: Overrides for fields of `globalOptionsSchema`. Help shows `--cdp <cdp>` by default, and
+   * `--cdp <url>` with `{ cdp: { arg: "<url>" } }`.
    */
   globalOptionsKeyMap?: Record<string, KeyOverride>;
-  /**
-   * Schema keys to skip during CLI flag/positional generation for ALL tools.
-   * Useful for fields shared by every tool (like `BaseArgsSchema` fields)
-   * that should not appear as per-command options.
-   */
+  /** INFO: Schema keys to hide from the CLI for every tool, such as fields that all tools share. */
   skipFields?: string[];
 }
 
-/** Result of a `buildCliFromTools` call. */
 export interface CliBuildResult {
-  /** Derived `CLICommand[]` — feed to `getHelp()`, `rejectUnknownFlags()`, etc. */
   commands: CLICommand[];
-  /**
-   * Alias map: alias name → canonical command name.
-   * Use this to look up the real command when a user types an alias.
-   */
+  /** INFO: Maps each command alias to the command's name. */
   aliases: Record<string, string>;
-  /** Ready-to-go `HelpConfig` for `getHelp()`. */
   helpConfig: HelpConfig;
-  /**
-   * Generate help text for one command, or global help if omitted.
-   *
-   * @param command  Optional command name or alias.
-   */
+  /** INFO: Renders help for one command by name or alias, or global help when omitted. */
   getHelp: (command?: string) => string;
   /**
-   * Build a flag-rejection function for these commands.
+   * INFO: Returns a function that gives one warning per unknown flag.
    *
-   * @param extraFlags  Extra global flags (e.g. `"--format"`).
-   * @returns A function `(name, args) => string[]` of warnings.
+   * @param extraFlags  Global flags accepted in addition to the defaults, e.g. `["--format"]`.
    */
   createFlagRejector: (extraFlags?: string[]) => (name: string, args: string[]) => string[];
 }
 
-// ── Builder ─────────────────────────────────────────────────────────────
-
-/**
- * Build ready-to-use CLI definitions from a collection of AI tool definitions.
- *
- * Each tool's Zod `inputSchema` is walked to derive `Option[]` for flags
- * and positional arguments. CLI metadata (positionalKeys, aliases, examples)
- * is read from the `CLICommand` fields on each tool object.
- *
- * The returned `CliBuildResult` includes:
- * - `commands` — for use with `getHelp()`, `rejectUnknownFlags()`, etc.
- * - `helpConfig` — pre-built `HelpConfig` for the global help page
- * - `getHelp()` — quick way to render help for any command
- * - `createFlagRejector()` — build a typed flag rejector
- */
+/** INFO: A tool without a name is skipped, and the other names become kebab-case. */
 export function buildCliFromTools(
   tools: Partial<CLICommand>[],
   options: BuildCliFromToolsOptions,
 ): CliBuildResult {
   const { globalOptionsSchema, globalOptionsKeyMap, skipFields, ...helpFields } = options;
-  const { cliName } = helpFields;
 
   const aliases: Record<string, string> = {};
   const commands: CLICommand[] = [];
@@ -130,8 +71,6 @@ export function buildCliFromTools(
 
     const keyMap = buildKeyMap(tool.positionalKeys, tool.keyMap, skipFields);
 
-    // Derive positionals from the tool's inputSchema (flag options are derived
-    // on the fly by help generation / validation — no need to materialize them)
     let toolPositionals: Option[] = [];
     if (tool.inputSchema instanceof z.ZodObject) {
       toolPositionals = schemaToCliOptions(
@@ -150,8 +89,7 @@ export function buildCliFromTools(
       aliases: tool.aliases,
       routes: tool.routes,
       positionalKeys: tool.positionalKeys,
-      // Merged keyMap (includes skipFields hidden entries) so downstream
-      // validation can exclude hidden fields from the schema.
+      // REASON: The merged map marks `skipFields` as hidden, so validation leaves them out too.
       keyMap,
       execute: async () => ({}),
     };
@@ -164,7 +102,8 @@ export function buildCliFromTools(
 
   let globalOptions: Option[] | undefined;
   if (globalOptionsSchema) {
-    globalOptions = schemaToCliOptions(globalOptionsSchema, globalOptionsKeyMap).options;
+    // REASON: These fields are the global flags, so no flag name is reserved against them.
+    globalOptions = schemaToCliOptions(globalOptionsSchema, globalOptionsKeyMap, []).options;
   }
 
   const helpConfig: HelpConfig = {
@@ -179,7 +118,7 @@ export function buildCliFromTools(
     helpConfig,
     getHelp(command?: string): string {
       if (command) {
-        // `hasOwn`: a command named `constructor` must not read the prototype.
+        // REASON: `hasOwn` is used because a command named `constructor` must not read the prototype.
         const resolved = Object.hasOwn(aliases, command) ? aliases[command] : command;
         return getHelp({ ...helpConfig, command: resolved, format: "human" });
       }

@@ -171,7 +171,7 @@ describe("rejectUnknownFlags", () => {
   test("handles single-dash flags", () => {
     const warnings = rejectUnknownFlags(sample, ["-z"]);
     expect(warnings.length).toBeGreaterThan(0);
-    expect(warnings[0]).toContain("short flags not supported");
+    expect(warnings[0]).toContain("Use --help to see available options");
   });
 
   test("handles null command (top-level args)", () => {

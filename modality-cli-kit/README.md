@@ -140,6 +140,25 @@ Caveat: the union validates the **input**, so the transform's output is not re-c
 yields `whenOff` (`""`) even though it is not an enum member. Pass a valid member as the second
 argument when the off-value must satisfy the same constraint.
 
+### Flag Aliases
+
+`keyMap` gives a command's flag extra names, with or without dashes:
+
+```ts
+export const readCommand: CLICommand = {
+  name: "read",
+  inputSchema: z.object({ file: z.string().describe("File to read") }),
+  keyMap: { file: { aliases: ["f", "path"] } },
+  …
+};
+```
+
+`-f a.txt`, `--path a.txt` and `--file a.txt` all set `file`, and help lists them as `--file, -f, --path <file>`.
+
+To change the name help shows, set `flag` instead: `{ file: { flag: "--input" } }`. The name from the schema key keeps working.
+
+An existing flag always beats an alias: an alias that is another field's name, a global flag (including `-h`), an earlier field's alias, or the `--no-` form of another flag is ignored, with a warning on stderr. The same goes for `flag`, and help then shows the schema name. Grouped short flags (`-abc`) are not supported, and the runner's `globalOptionsKeyMap` does not take `flag` or `aliases`.
+
 ### Color Helpers
 
 ```ts

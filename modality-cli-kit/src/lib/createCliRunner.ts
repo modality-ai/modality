@@ -84,8 +84,11 @@ export interface CliRunnerOptions {
   /**
    * INFO: Per-field overrides for flags from `globalOptionsSchema`. Help shows `--cdp <cdp>` by
    * default, and `--cdp <url>` with `{ cdp: { arg: "<url>" } }`.
+   *
+   * REASON: `flag` and `aliases` are left out because the runner reads global flags such as
+   * `--json` by their exact name, so a renamed one would show in help but not work.
    */
-  globalOptionsKeyMap?: Record<string, KeyOverride>;
+  globalOptionsKeyMap?: Record<string, Omit<KeyOverride, "flag" | "aliases">>;
   /** INFO: Schema keys shared by all commands, kept out of per-command options. */
   skipFields?: string[];
   /**
@@ -234,23 +237,7 @@ export interface CliRunner {
 }
 
 export function createCliRunner(options: CliRunnerOptions): CliRunner {
-  const {
-    cliName,
-    tagline,
-    version,
-    registry: suppliedRegistry,
-    aiTool,
-    globalOptionsSchema: suppliedGlobalOptions,
-    globalOptionsKeyMap,
-    skipFields,
-    globalExamples,
-    footer: suppliedFooter,
-    onEmpty,
-    withoutDefaultCommand,
-    withoutDefaultGlobalOption,
-    methodsDir,
-    envFile,
-  } = options;
+  const { cliName, version, aiTool, onEmpty, envFile } = options;
 
   // REASON: The root `getHelp` uses the same resolved config, so both render identical help.
   const { cli, registry, defaults, globalOptionsSchema } = resolveRunnerCli(options);

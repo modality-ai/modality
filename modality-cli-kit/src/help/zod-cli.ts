@@ -1,44 +1,17 @@
 /**
- * Zod-powered CLI argument validation.
- *
- * Infers Zod schemas from CLI option definitions and parses raw argv tokens
- * into typed, validated data. Provides structured error messages with fuzzy
- * "Did you mean?" suggestions.
- *
- * @example
- * ```ts
- * import { z } from "zod";
- * import { parseCliArgs } from "./zod-cli";
- *
- * const schema = z.object({
- *   config: z.string().optional(),
- *   verbose: z.boolean().optional(),
- *   count: z.coerce.number().optional(),
- * });
- *
- * const { data, warnings } = parseCliArgs(schema, ["--config", "dev", "--verbose"]);
- * // data → { config: "dev", verbose: true }
- * // warnings → []
- * ```
+ * INFO: Parses argv with a Zod schema: `["--config", "dev", "--verbose"]` against `{ config,
+ * verbose }` gives `{ config: "dev", verbose: true }`. Problems are returned as warnings.
  */
 
 import { z } from "zod";
 import type { Option, CLICommand, KeyOverride } from "./types";
-import { fuzzySuggestion, DEFAULT_GLOBAL_FLAGS } from "./validator";
-
-// ── Schema introspection helpers ─────────────────────────────────────
+import { fuzzySuggestion, optionFlags, DEFAULT_GLOBAL_FLAGS } from "./validator";
 
 /**
- * Peel one wrapper layer (Optional, Default, Nullable) off a schema, or null
- * when the schema is a leaf with nothing left to peel.
+ * INFO: Removes one wrapper layer, or returns null when none is left.
  *
- * Two wrapper families need handling:
- * - `.optional()` / `.default()` / `.nullable()` expose the public `.unwrap()`.
- * - `.transform()` produces a `ZodPipe` whose `.in` is the schema BEFORE the
- *   transform. Flag inspection must follow `.in`: the transform only reshapes
- *   the OUTPUT, so `z.union([z.boolean(), z.string()]).optional()
- *   .transform(v => v === true ? "auto" : v)` is still a bare-capable flag
- *   (`--pin` alone parses as true, then the transform maps it to "auto").
+ * REASON: `.transform()` yields a `ZodPipe`, and only its `.in` side describes what the user types.
+ * Following it keeps a transformed `z.union([z.boolean(), z.string()])` usable as a bare flag.
  */
 function unwrapSchema(schema: z.ZodType): z.ZodType | null {
   const unwrap = (schema as { unwrap?: () => z.ZodType }).unwrap;
@@ -51,10 +24,6 @@ function unwrapSchema(schema: z.ZodType): z.ZodType | null {
   return null;
 }
 
-/**
- * Check if a Zod schema is ultimately a boolean type, unwrapping
- * Optional, Default, and Nullable wrappers via {@link unwrapSchema}.
- */
 function isBooleanSchema(schema: z.ZodType): boolean {
   if (schema instanceof z.ZodBoolean) return true;
 
@@ -63,28 +32,18 @@ function isBooleanSchema(schema: z.ZodType): boolean {
 }
 
 /**
- * True when a token looks like a CLI flag rather than a value, used when
- * deciding whether to consume the token AFTER a flag as that flag's value.
- *
- * - `--verbose`, `--no-cache` → long flags
- * - `-v`, `-h` → short flags (single dash + non-digit)
- * - `-5`, `-0.5`, `-.5` → negative-number VALUES, not flags — so
- *   `--offset -5` keeps working while `--port --verbose` no longer swallows
- *   `--verbose` as the port value.
+ * REASON: This decides whether the token after a flag is its value. Negative numbers such as `-5`
+ * and `-.5` count as values, so `--offset -5` works while `--port --verbose` keeps both flags.
  */
 function looksLikeFlag(token: string): boolean {
   if (!token.startsWith("-")) return false;
   if (token.startsWith("--")) return true;
-  // Single dash: -5 / -0.5 / -.5 are values; -v / -h are short flags.
   return !/^-[\d.]/.test(token);
 }
 
 /**
- * True when a flag can be set by appearing bare (`--flag`) — either a pure
- * boolean(-ish) schema, or a union containing a boolean member such as
- * `z.union([z.boolean(), z.string()])` where the boolean member makes the
- * bare form valid (`--pin` alone → true) while a value reaches the string
- * member (`--pin 44460:short`).
+ * INFO: True when the flag may appear without a value: a boolean, or a union with a boolean member.
+ * With `z.union([z.boolean(), z.string()])`, both `--pin` and `--pin 44460:short` are valid.
  */
 function acceptsBooleanSchema(schema: z.ZodType): boolean {
   if (schema instanceof z.ZodBoolean) return true;
@@ -96,32 +55,16 @@ function acceptsBooleanSchema(schema: z.ZodType): boolean {
   return inner !== null && acceptsBooleanSchema(inner);
 }
 
-// ── Bare-capable flag helpers ─────────────────────────────────────────
-
 /**
- * `.transform()` body for a bare-capable flag — one that may appear alone
- * (`--pin`) or carry a value (`--pin 44460:short`).
+ * INFO: Transform for a flag whose value is optional. With `autoDefault("auto")`, `--pin` gives
+ * `"auto"`, `--pin 44460` gives `"44460"`, `--no-pin` gives `""`, and no flag gives `undefined`.
  *
- * Such a flag is declared as `z.union([z.boolean(), z.string()])`, which the
- * parser fills with `true` for the bare form. That leaves every handler to
- * repeat the same "true means X" mapping. Folding it into the schema instead
- * gives one output type (`string | undefined`) to CLI, MCP and tests alike:
+ * REASON: Doing this in the schema gives CLI, MCP and test callers the same `string | undefined`,
+ * so handlers do not each need to interpret `true`.
  *
- * ```ts
- * pin: z.union([z.boolean(), z.string()])
- *   .optional()
- *   .transform(autoDefault("auto"))
- *   .describe("...")
- * // --pin            → "auto"     (bare → whenBare)
- * // --pin 44460      → "44460"    (values pass through untouched)
- * // --no-pin         → ""         (false → whenOff, i.e. "not requested")
- * // (flag absent)    → undefined
- * ```
- *
- * @param whenBare  value the bare flag stands for (e.g. "auto")
- * @param whenOff   value for an explicit `false` (`--no-<flag>`, or an MCP
- *                  caller passing `false`); defaults to the empty string so
- *                  downstream parsers read it as "nothing requested"
+ * @param whenBare  Value the bare flag stands for, e.g. `"auto"`.
+ * @param whenOff   Value for an explicit `false`, from `--no-<flag>` or an MCP caller. The default
+ *                  empty string reads as "nothing requested".
  */
 export function autoDefault(whenBare: string, whenOff = "") {
   return (v: boolean | string | undefined): string | undefined =>
@@ -129,23 +72,10 @@ export function autoDefault(whenBare: string, whenOff = "") {
 }
 
 /**
- * A flag whose value is OPTIONAL: usable bare (`--pin`), with a value
- * (`--pin 44460:short`), or negated (`--no-pin`) — the whole shape in one call.
+ * INFO: Schema for a flag used bare (`--pin`), with a value (`--pin 44460:short`) or negated
+ * (`--no-pin`). `autoDefault` documents the value each form produces.
  *
- * ```ts
- * const Args = z.object({
- *   pin: optionalValueFlag("auto").describe("釘住價位…"),
- * });
- * // --pin          → "auto"      bare form stands for whenBare
- * // --pin 44460    → "44460"     values pass through
- * // --no-pin       → ""          (whenOff)
- * // (absent)       → undefined   never invents a value
- * ```
- *
- * Equivalent to `z.union([z.boolean(), z.string()]).optional()
- * .transform(autoDefault(whenBare, whenOff))`: the boolean member is what makes
- * the bare form parse (see {@link parseCliArgs}), and the transform folds it
- * away so handlers only ever see `string | undefined`.
+ * REASON: The boolean member is what lets `parseCliArgs` accept the bare form.
  */
 export function optionalValueFlag(whenBare: string, whenOff = "") {
   return z
@@ -154,17 +84,9 @@ export function optionalValueFlag(whenBare: string, whenOff = "") {
     .transform(autoDefault(whenBare, whenOff));
 }
 
-// ── Zod schema inference from Option definitions ──────────────────────
-
 /**
- * Infer a Zod type from an Option's structure.
- *
- * - Options with an `arg` placeholder → `z.string()` (takes a value)
- * - Options without `arg` → `z.boolean()` (on/off flag)
- * - Options beginning with `--no-` → `z.boolean().default(true)` (opt-out flag)
- * - Options with `type: "number"` → `z.coerce.number()`
- * - Options with `type: "enum"` → `z.enum(enumValues!)`
- * - Options with `required: true` → no `.optional()` wrapper
+ * INFO: Without a `type`, an option with `arg` is a string and one without is a boolean. A `--no-*`
+ * option is always a boolean that defaults to true.
  */
 export function inferOptionType(option: Option): z.ZodType {
   if (option.flag.startsWith("--no-")) return z.boolean().default(true);
@@ -178,7 +100,6 @@ export function inferOptionType(option: Option): z.ZodType {
           return z.string();
         }
         if (option.enumValues.length === 1) {
-          // z.enum() requires at least 2 elements; singleton becomes a string with a literal suggestion
           return z.literal(option.enumValues[0]);
         }
         return z.enum(option.enumValues as [string, ...string[]]);
@@ -195,35 +116,20 @@ export function inferOptionType(option: Option): z.ZodType {
   return option.required ? base : base.optional();
 }
 
-// ── CLI arg parsing ──────────────────────────────────────────────────
-
 /**
- * Parse raw CLI argument tokens against a Zod object schema.
+ * INFO: Accepts `--key value`, `--key=value`, bare `--key`, `--no-key` and the single-dash forms.
+ * Every token after `--` is a positional.
  *
- * Convention:
- * - `--key value` → sets `key` to `value` (for string/number schemas)
- * - `--key` → sets `key` to `true` (for boolean/coercible schemas)
- * - `--no-key` → sets `key` to `false`
- * - `--key=value` → inline value (works for all types)
- * - `--` terminator: args after `--` are ignored
- *
- * Unknown flags that don't match the schema produce fuzzy "Did you mean?" warnings.
- * After parsing raw tokens into a plain object, the object is validated through
- * the Zod schema, catching type mismatches, missing required fields, etc.
- *
- * Positional (non-flag) tokens are collected in order. If `positionalKeys` is
- * supplied, each positional is assigned to the corresponding key *before*
- * validation, so positionals receive the same coercion/enum/required checks as
- * flags. The full ordered list is also returned as `positionals`.
- *
- * @returns An object with `data` (the typed parsed output), `warnings`, and the
- *          ordered `positionals` tokens. On schema validation failure, partial
- *          data is still returned alongside structured warning messages.
+ * @param positionalKeys  Schema keys filled from the positional tokens, in order.
+ * @param flagAliases     Extra flag names without dashes, mapped to their schema key.
+ * @returns `data`, `warnings` and all `positionals` in order. If validation fails, `data` holds the
+ *          unvalidated values and `warnings` says why.
  */
 export function parseCliArgs<T extends z.ZodRawShape>(
   schema: z.ZodObject<T>,
   args: string[],
   positionalKeys?: string[],
+  flagAliases: Map<string, string> = new Map(),
 ): {
   data: z.output<z.ZodObject<T>>;
   warnings: string[];
@@ -232,6 +138,16 @@ export function parseCliArgs<T extends z.ZodRawShape>(
   const parsed: Record<string, unknown> = {};
   const warnings: string[] = [];
   const shapeKeys = new Set(Object.keys(schema.shape));
+  const resolveKey = (name: string) =>
+    resolveShapeKey(name, shapeKeys) ?? flagAliases.get(name);
+  const longAliases = [...flagAliases.keys()].filter((name) => name.length > 1);
+  const suggestName = (name: string): string | undefined => {
+    const match = fuzzySuggestion(name, [...shapeKeys, ...longAliases]);
+    if (match === null) return undefined;
+    // REASON: An alias is accepted only as declared, so respelling it would suggest a flag that
+    // the parser rejects.
+    return flagAliases.has(match) ? match : toFlagName(match);
+  };
   const positionals: string[] = [];
   let ended = false;
 
@@ -247,57 +163,48 @@ export function parseCliArgs<T extends z.ZodRawShape>(
       continue;
     }
 
-    // Non-flag tokens are collected as positionals for later mapping
     if (!a.startsWith("-")) {
       positionals.push(a);
       continue;
     }
 
-    // --no-<flag> negation
     if (a.startsWith("--no-")) {
       const rest = a.slice(5);
       const noKey = "no-" + rest;
-      // Prefer matching the full key (e.g., --no-cache → "no-cache")
-      // then fall back to stripping the prefix (e.g., --no-cache → "cache")
-      const matchedKey = resolveShapeKey(noKey, shapeKeys) ?? resolveShapeKey(rest, shapeKeys);
+      // REASON: The full name is tried first because a schema may declare `no-cache` itself;
+      // otherwise `--no-cache` negates `cache`.
+      const matchedKey = resolveKey(noKey) ?? resolveKey(rest);
       if (matchedKey) {
         parsed[matchedKey] = false;
       } else {
-        const suggestion = fuzzySuggestion(noKey, [...shapeKeys]) ?? fuzzySuggestion(rest, [...shapeKeys]);
+        const suggestion = suggestName(noKey) ?? suggestName(rest);
         warnings.push(
-          `Unknown flag --no-${rest}${suggestion ? `. Did you mean --no-${toFlagName(suggestion)}?` : ""}`,
+          `Unknown flag --no-${rest}${suggestion ? `. Did you mean --no-${suggestion}?` : ""}`,
         );
       }
       continue;
     }
 
-    // --<flag>[=<value>], -<f>[=<value>], or flag followed by a value token
     const eqIdx = a.indexOf("=");
     const raw = eqIdx !== -1 ? a.slice(0, eqIdx) : a;
     const token = raw.startsWith("--") ? raw.slice(2) : raw.slice(1);
     let value: string | undefined =
       eqIdx !== -1 ? a.slice(eqIdx + 1) : undefined;
 
-    // `--signal-stop` and `--signal_stop` both reach a `signal_stop` key: the
-    // schema's spelling is the handler's business, not the user's.
-    const key = resolveShapeKey(token, shapeKeys);
+    const key = resolveKey(token);
     if (key === undefined) {
-      const suggestion = fuzzySuggestion(token, [...shapeKeys]);
+      const suggestion = suggestName(token);
       warnings.push(
-        `Unknown flag ${raw}${suggestion ? `. Did you mean --${toFlagName(suggestion)}?` : ""}`,
+        `Unknown flag ${raw}${suggestion ? `. Did you mean --${suggestion}?` : ""}`,
       );
       continue;
     }
 
-    // Determine if the schema expects a boolean — or accepts a bare flag via a
-    // boolean union member (e.g. z.union([z.boolean(), z.string()])).
     const fieldSchema = schema.shape[key]! as z.ZodType;
     const isBoolean = isBooleanSchema(fieldSchema);
 
-    // Consume the next token as this flag's value, but only when it is not
-    // itself a flag — `--port --verbose` must not swallow `--verbose` into
-    // port, while negative numbers (-5, -0.5) still count as values (see
-    // looksLikeFlag). Boolean flags never consume a value token.
+    // REASON: A following flag is never taken as a value, or `--port --verbose` would lose
+    // `--verbose`. Boolean flags take no value token.
     if (!isBoolean && value === undefined) {
       const next = args[i + 1];
       if (next !== undefined && !looksLikeFlag(next)) {
@@ -306,16 +213,11 @@ export function parseCliArgs<T extends z.ZodRawShape>(
     }
 
     if (isBoolean) {
-      // Inline `--flag=false/0/no/off` disables; bare `--flag` (or any other
-      // value) enables. Without this, `--json=false` would wrongly set true.
+      // REASON: The text is checked because `--json=false` would otherwise turn the flag on.
       parsed[key] = value === undefined ? true : !/^(false|0|no|off)$/i.test(value);
     } else if (acceptsBooleanSchema(fieldSchema)) {
-      // Union with a boolean member (e.g. z.union([z.boolean(), z.string()])).
-      // Optional-value semantics: `--flag` bare (next token is another flag or
-      // nothing) → true, the boolean member. `--flag <value>` (next token is
-      // not a flag) → the raw value, the string member. `--flag=value` always
-      // wins. The boolean regex is deliberately NOT applied — "false" as a
-      // value should reach the string branch.
+      // REASON: Text such as "false" is kept as is, because the union's string member may want it.
+      // Only a flag with no value becomes true.
       parsed[key] = value ?? true;
     } else {
       if (value === undefined) {
@@ -326,8 +228,8 @@ export function parseCliArgs<T extends z.ZodRawShape>(
     }
   }
 
-  // Map positional tokens onto their keys before validation so they receive
-  // the same coercion/enum/required checks as flags.
+  // REASON: Positionals are assigned before validation so they get the same coercion and checks as
+  // flags.
   if (positionalKeys) {
     for (let p = 0; p < positionalKeys.length && p < positionals.length; p++) {
       const key = positionalKeys[p]!;
@@ -335,12 +237,11 @@ export function parseCliArgs<T extends z.ZodRawShape>(
     }
   }
 
-  // Validate the parsed object through the Zod schema
   const result = schema.safeParse(parsed);
 
   if (!result.success) {
     for (const issue of result.error.issues) {
-      // Object-level refinements have an empty path — no "field:" prefix
+      // INFO: Object-level refinements have an empty path, so they get no field prefix.
       const path = issue.path.join(".");
       warnings.push(path ? `${path}: ${issue.message}` : issue.message);
     }
@@ -353,41 +254,28 @@ export function parseCliArgs<T extends z.ZodRawShape>(
   };
 }
 
-// ── Convert camelCase to kebab-case ───────────────────────────────────────
-
-/**
- * Convert camelCase to kebab-case.
- * "userDataDir" → "user-data-dir", "mcpType" → "mcp-type"
- */
+/** INFO: `userDataDir` becomes `user-data-dir`; underscores are kept. */
 export function toKebab(s: string): string {
   return s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
 }
 
 /**
- * The flag spelling shown for a schema key: kebab-case, whichever convention
- * the key itself uses. `userDataDir` and `user_data_dir` both display as
- * `--user-data-dir`, matching what CLI users expect (`--dry-run`, `--no-cache`).
+ * INFO: Flag name shown for a schema key: `userDataDir` and `user_data_dir` both give
+ * `user-data-dir`.
  *
- * Display only — the shape key is left alone, so a snake_case schema keeps
- * handing `signal_stop` to its handler while advertising `--signal-stop`. Both
- * spellings are accepted on input; see {@link resolveShapeKey}.
+ * REASON: This is for display only. The schema key keeps its spelling because handlers read it, and
+ * `resolveShapeKey` accepts both separators as input.
  */
 export function toFlagName(key: string): string {
   return toKebab(key).replace(/_/g, "-");
 }
 
 /**
- * Find the shape key a flag token refers to, treating `-` and `_` as the same
- * separator.
+ * REASON: `-` and `_` are treated as the same separator so the schema's spelling does not dictate
+ * what users type. The exact spelling is tried first, so a schema may declare both as separate keys.
  *
- * A schema may spell its keys either way — `signal_stop` because that is what
- * the consuming code reads, `userDataDir` because that is the JS convention —
- * and neither should dictate what the user has to type. Matching the exact
- * spelling first keeps a schema that deliberately declares both distinct.
- *
- * Keys that mix conventions (e.g. `user_DataDir`) resolve to neither spelling:
- * the flag they display (`--user-data-dir`) is rejected on input. Keep a key
- * uniformly snake_case or camelCase.
+ * INFO: A key that mixes styles, such as `user_DataDir`, is shown as `--user-data-dir` but rejected
+ * as input, so keep each key entirely snake_case or camelCase.
  */
 function resolveShapeKey(key: string, shapeKeys: Set<string>): string | undefined {
   if (shapeKeys.has(key)) return key;
@@ -397,7 +285,63 @@ function resolveShapeKey(key: string, shapeKeys: Set<string>): string | undefine
   return shapeKeys.has(hyphenated) ? hyphenated : undefined;
 }
 
-// ── Zod field introspection ───────────────────────────────────────────────
+function stripDashes(flag: string): string {
+  return flag.replace(/^-+/, "");
+}
+
+function formatFlag(name: string): string {
+  return name.length === 1 ? `-${name}` : `--${name}`;
+}
+
+/** INFO: Flag derived from a schema key: `f` gives `-f` and `userDataDir` gives `--user-data-dir`. */
+export function derivedFlag(key: string): string {
+  return key.length === 1 ? `-${key}` : `--${toFlagName(key)}`;
+}
+
+/** INFO: Names in a `flag` override, without dashes: `"--output, -o"` gives `["output", "o"]`. */
+function overrideFlagNames(flag: string | undefined): string[] {
+  if (!flag) return [];
+  // REASON: `optionFlags` looks for dashes, so it would read the bare name `file-path` as `-path`.
+  const flags = flag.startsWith("-") ? optionFlags([{ flag, desc: "" }]) : [flag];
+  return flags.map(stripDashes);
+}
+
+/**
+ * INFO: Maps each extra flag name from `keyMap` (`flag` and `aliases`, without dashes) to its
+ * kebab-case schema key.
+ *
+ * REASON: A schema key or global flag beats an alias, and the first field to claim an alias keeps
+ * it, so adding an alias never changes what an existing flag does.
+ */
+function collectFlagAliases(
+  schema: z.ZodObject<Record<string, z.ZodType>>,
+  keyMap: Record<string, KeyOverride> | undefined,
+  globalFlags: Iterable<string>,
+  onClash?: (name: string, key: string) => void,
+): Map<string, string> {
+  const aliases = new Map<string, string>();
+  const visibleKeys = Object.keys(schema.shape).filter((key) => !keyMap?.[key]?.hidden);
+  const taken = new Set([...visibleKeys.map(toKebab), ...[...globalFlags].map(stripDashes)]);
+  const ownerOf = (name: string) => resolveShapeKey(name, taken) ?? aliases.get(name);
+
+  for (const key of visibleKeys) {
+    const override = keyMap?.[key];
+    const target = toKebab(key);
+    const names = [
+      ...overrideFlagNames(override?.flag),
+      ...(override?.aliases ?? []).map(stripDashes),
+    ];
+
+    for (const name of names) {
+      // REASON: `--no-color` already negates `color`, so another field cannot take `no-color`.
+      const negated = name.startsWith("no-") ? ownerOf(name.slice(3)) : undefined;
+      const owner = ownerOf(name) ?? negated;
+      if (owner === undefined || owner === target) aliases.set(name, target);
+      else onClash?.(name, key);
+    }
+  }
+  return aliases;
+}
 
 interface FieldAnalysis {
   baseType: "string" | "boolean" | "number" | "enum";
@@ -406,18 +350,11 @@ interface FieldAnalysis {
   description?: string;
 }
 
-/**
- * Peel `.optional()`, `.default()`, `.nullable()` wrappers and classify the
- * inner Zod type. Returns the base type together with metadata.
- *
- * In Zod 4, `.describe()` sets the description on the outermost wrapper,
- * so `description` is captured from the original field before unwrapping.
- */
 function analyzeZodField(field: z.ZodType): FieldAnalysis {
   let isOptional = false;
   let current: z.ZodType = field;
 
-  // Capture description from the outer field (Zod 4 puts it on the wrapper)
+  // REASON: Zod 4 stores the description on the outermost wrapper, so it is read before unwrapping.
   const description = (field as { description?: string }).description;
 
   while (true) {
@@ -427,7 +364,8 @@ function analyzeZodField(field: z.ZodType): FieldAnalysis {
       continue;
     }
     if (current instanceof z.ZodDefault) {
-      isOptional = true; // has default → effectively optional in CLI
+      // REASON: The user may omit a field that has a default.
+      isOptional = true;
       current = current.unwrap() as unknown as z.ZodType;
       continue;
     }
@@ -436,17 +374,14 @@ function analyzeZodField(field: z.ZodType): FieldAnalysis {
       continue;
     }
     if (current instanceof z.ZodPipe) {
-      // `.transform()` — classify by the INPUT schema. The transform only
-      // reshapes the output, and the optional/default wrappers sit inside it,
-      // so peeling here keeps `isOptional` (and thus help's required flag)
-      // honest instead of falling through to the unknown-type fallback.
+      // REASON: The input side describes what the user types, and it holds the optional and default
+      // wrappers that decide whether help marks the flag as required.
       current = current.in as z.ZodType;
       continue;
     }
     break;
   }
 
-  // Classify the inner type
   if (current instanceof z.ZodString)
     return { baseType: "string", isOptional, description };
   if (current instanceof z.ZodBoolean)
@@ -461,59 +396,36 @@ function analyzeZodField(field: z.ZodType): FieldAnalysis {
       description,
     };
 
-  // Fallback for unrecognised types
   return { baseType: "string", isOptional, description: description ?? "(unknown type)" };
 }
 
-// ── Reverse: Zod → Option[] ───────────────────────────────────────────────
-
 /**
- * Walk a ZodObject's `.shape` fields and produce an `Option[]` suitable for
- * help text display and CLI flag validation.
+ * INFO: Derives help options from a schema. A one-character key gives a short flag (`-f`) and any
+ * other key a long one; a field with `.optional()` or `.default()` is not required.
  *
- * Conventions used for the conversion:
- *
- *   Schema field type        →  Option.type
- *   -----------------------     ------------
- *   z.string()                →  "string" (takes a value)
- *   z.boolean()               →  "boolean" (on/off flag)
- *   z.coerce.number()         →  "number"
- *   z.enum([...])             →  "enum" + enumValues
- *
- * Wrapper handling: `.optional()`, `.default()`, `.nullable()` are unwrapped
- * to reach the base type.  `required` is set to `true` only when the field
- * has NO optional wrapper.
- *
- * Field `.describe()` strings are used as the option description.
- * Single-character keys produce short flags (`-h`); all others produce
- * long flags (`--kebab-case`).
- *
- * @param schema       The Zod object schema to walk.
- * @param keyMap       Optional key → CLI flag metadata overrides.
- *                     Use `{ position: N }` to make a field a positional arg.
- * @returns An object with `options` (flag-style) and `positionals` (ordered).
+ * @param keyMap       CLI overrides by schema key; `{ position: N }` makes the field a positional.
+ * @param globalFlags  Flags that `flag` and `aliases` cannot take; they are left out of the result.
+ * @returns `options` in schema order and `positionals` sorted by `position`.
  */
 export function schemaToCliOptions(
   schema: z.ZodObject<Record<string, z.ZodType>>,
   keyMap?: Record<string, KeyOverride>,
+  globalFlags: Iterable<string> = DEFAULT_GLOBAL_FLAGS,
 ): { options: Option[]; positionals: Option[] } {
   const options: Option[] = [];
-  const positionals: { opt: Option; key: string; index: number }[] = [];
+  const positionals: { opt: Option; index: number }[] = [];
+  const flagAliases = collectFlagAliases(schema, keyMap, globalFlags);
 
   for (const [key, rawField] of Object.entries(schema.shape)) {
     const override = keyMap?.[key];
 
-    // Skip hidden fields entirely
     if (override?.hidden) continue;
 
     const { baseType, isOptional, enumValues, description } =
       analyzeZodField(rawField as z.ZodType);
 
-    const flag =
-      override?.flag ?? (key.length === 1 ? `-${key}` : `--${toFlagName(key)}`);
-
     const opt: Option = {
-      flag,
+      flag: override?.flag ?? derivedFlag(key),
       arg:
         baseType === "boolean"
           ? undefined
@@ -527,15 +439,20 @@ export function schemaToCliOptions(
     }
 
     if (override?.position !== undefined) {
-      // Positional entries use bare names (no -- prefix)
+      // INFO: Positionals are shown by bare name, without dashes.
       if (opt.flag.startsWith("--")) opt.flag = opt.flag.slice(2);
-      positionals.push({ opt, key, index: override.position });
+      positionals.push({ opt, index: override.position });
     } else {
+      const acceptedFlags = (names: string[]) =>
+        names.filter((name) => flagAliases.get(name) === toKebab(key)).map(formatFlag);
+      const mainFlags = acceptedFlags(overrideFlagNames(override?.flag));
+      if (mainFlags.length === 0) mainFlags.push(derivedFlag(key));
+      const aliasFlags = acceptedFlags((override?.aliases ?? []).map(stripDashes));
+      opt.flag = [...new Set([...mainFlags, ...aliasFlags])].join(", ");
       options.push(opt);
     }
   }
 
-  // Return positionals in declaration order
   positionals.sort((a, b) => a.index - b.index);
   return {
     options,
@@ -544,12 +461,11 @@ export function schemaToCliOptions(
 }
 
 /**
- * Merge positional keys, per-field keyMap, and skipped fields into a single
- * keyMap suitable for `schemaToCliOptions()`.
+ * INFO: Combines the three settings into one `keyMap`. An explicit entry wins over `skipFields`, so
+ * `{ hidden: false }` shows a skipped field again.
  *
- * @param positionalKeys  Schema keys that map to positional args (in order).
- * @param keyMap          Explicit per-field overrides.
- * @param skipFields      Schema keys to hide from CLI generation entirely.
+ * @param positionalKeys  Schema keys that are positional arguments, in order.
+ * @param skipFields      Schema keys to hide from the CLI.
  */
 export function buildKeyMap(
   positionalKeys: string[] | undefined,
@@ -558,21 +474,18 @@ export function buildKeyMap(
 ): Record<string, KeyOverride> | undefined {
   const km: Record<string, KeyOverride> = {};
 
-  // Mark globally skipped fields as hidden
   if (skipFields) {
     for (const key of skipFields) {
       km[key] = { ...km[key], hidden: true };
     }
   }
 
-  // Copy explicit keyMap entries
   if (keyMap) {
     for (const [k, v] of Object.entries(keyMap)) {
       km[k] = { ...km[k], ...v };
     }
   }
 
-  // Annotate positional keys with their index
   if (positionalKeys) {
     for (let i = 0; i < positionalKeys.length; i++) {
       const key = positionalKeys[i]!;
@@ -583,19 +496,12 @@ export function buildKeyMap(
   return Object.keys(km).length > 0 ? km : undefined;
 }
 
-// ── Schema helpers ──────────────────────────────────────────────────
-
 /**
- * Merge global default flags (--help, --json, --no-cache) plus any
- * `extraFlags` into a Zod schema so they are recognized as valid flags
- * instead of flagged as unknown. Extra flags add to the defaults — matching
- * `knownFlags()` — they do not replace them.
+ * INFO: Adds the default global flags and `extraFlags` to the schema as booleans, so they are not
+ * reported as unknown. A key the schema already has is kept.
  *
- * Uses `.safeExtend()` so object-level refinements (e.g. "--stop and --target
- * must be provided together") survive the merge — rebuilding via `z.object()`
- * would silently drop them.
- *
- * Short flags (-h) are skipped since they're aliases handled elsewhere.
+ * REASON: `.safeExtend()` keeps object-level refinements, which rebuilding with `z.object()` would
+ * silently drop.
  */
 function mergeDefaultFlags(
   schema: z.ZodObject<Record<string, z.ZodType>>,
@@ -605,7 +511,8 @@ function mergeDefaultFlags(
   const flags = [...DEFAULT_GLOBAL_FLAGS, ...(extraFlags ?? [])];
 
   for (const flag of flags) {
-    if (!flag.startsWith("--")) continue; // skip short flags like -h
+    // INFO: Short flags such as `-h` are handled by the runner.
+    if (!flag.startsWith("--")) continue;
     const key = flag.slice(2);
     if (!(key in schema.shape)) {
       extra[key] = z.boolean().optional();
@@ -616,22 +523,12 @@ function mergeDefaultFlags(
   return schema.safeExtend(extra);
 }
 
-// ── CLICommand-level validation ─────────────────────────────────────
-
 /**
- * Normalize a ZodObject's shape keys from camelCase to kebab-case so they
- * match how CLI flag arguments are parsed (e.g. `--user-data-dir` maps to
- * schema key `user-data-dir`, not `userDataDir`).
+ * INFO: Renames camelCase keys to kebab-case to match typed flags, and drops hidden fields so a
+ * required one the user cannot supply does not fail validation.
  *
- * Fields marked as `hidden` in `keyMap` are excluded from the returned schema
- * so that hidden/skipped fields don't trigger validation failures for inputs
- * that the user cannot supply via the CLI.
- *
- * Caveat: when keys are renamed or removed, the object must be rebuilt and
- * object-level refinements are lost (their callbacks reference the original
- * key names, so they cannot be carried over safely). Schemas whose keys are
- * already kebab-case and have no hidden fields pass through untouched,
- * refinements included.
+ * REASON: Object-level refinements are lost when a key is renamed or dropped, because their
+ * callbacks read the original key names. A schema that needs neither change is returned as is.
  */
 export function normalizeSchemaKeys(
   schema: z.ZodObject<Record<string, z.ZodType>>,
@@ -642,19 +539,16 @@ export function normalizeSchemaKeys(
   let changed = false;
   let removed = false;
   for (const [key, field] of Object.entries(shape)) {
-    // Exclude hidden fields — they cannot be supplied via CLI flags
     if (keyMap?.[key]?.hidden) { removed = true; continue; }
     const kebab = toKebab(key);
     normalized[kebab] = field;
     if (kebab !== key) changed = true;
   }
-  // Must create a new ZodObject when keys were removed OR renamed
   return (changed || removed) ? z.object(normalized) : schema;
 }
 
-// Validation uses kebab keys so CLI flags match, but execute() is typed with
-// the original schema. Restore the original spelling before handing args over;
-// hidden keys are skipped so a colliding global flag cannot resurrect them.
+// REASON: Validation uses kebab-case keys, but `execute` expects the schema's own spelling. Hidden
+// keys are skipped so a global flag of the same name cannot set them.
 function restoreOriginalKeys(
   data: Record<string, unknown>,
   shape: Record<string, z.ZodType>,
@@ -672,20 +566,29 @@ function restoreOriginalKeys(
 }
 
 /**
- * Validate CLI args against a CLICommand's Zod `inputSchema`.
+ * INFO: Kebab-case schema keys of a command's positional arguments, in order.
  *
- * Flags are parsed with kebab-case keys (--user-data-dir), then the validated
- * data is restored to the command's original schema keys (userDataDir) so
- * execute() receives the command's original schema key spelling.
- * Commands without a schema only accept their `positionals` plus the global
- * default flags (--help, --json, --no-cache), which are automatically included.
- * Returns both the typed parsed data and any validation warnings.
+ * REASON: A key is used rather than the name in help, because help shows `user_id` as `user-id` and
+ * a `flag` override can rename it. Listed `positionals` are used only when no key has a position.
+ */
+function positionalKeysOf(command: CLICommand | null | undefined): string[] {
+  const keyMap = buildKeyMap(command?.positionalKeys, command?.keyMap) ?? {};
+  const keys = Object.entries(keyMap)
+    .filter(([, override]) => override.position !== undefined && !override.hidden)
+    .sort(([, a], [, b]) => a.position! - b.position!)
+    .map(([key]) => toKebab(key));
+
+  const hasSchema = command?.inputSchema instanceof z.ZodObject;
+  if (hasSchema && keys.length > 0) return keys;
+  return (command?.positionals ?? []).map((pos) => pos.flag);
+}
+
+/**
+ * INFO: Validates argv for one command and returns data under the schema's own key names, so
+ * `--user-data-dir /tmp` gives `{ userDataDir: "/tmp" }`. Without a schema, only the command's
+ * positionals and the global flags are accepted.
  *
- * @example
- * ```ts
- * const result = validateCLICommandArgs(command, ["--user-data-dir", "/tmp"]);
- * // result.data → { userDataDir: "/tmp" }
- * ```
+ * @param extraFlags  Global flags accepted in addition to the defaults, e.g. `["--format"]`.
  */
 export function validateCLICommandArgs(
   command: CLICommand | null | undefined,
@@ -696,28 +599,30 @@ export function validateCLICommandArgs(
   warnings: string[];
 } {
   const positionals = command?.positionals ?? [];
-  // Positional keys come from materialized `positionals` entries when present,
-  // else from `positionalKeys` (kebab-ized to match the normalized schema) so
-  // schema-only commands don't need pre-materialized positional Options.
-  const positionalKeys = positionals.length > 0
-    ? positionals.map((pos) => pos.flag)
-    : (command?.positionalKeys ?? []).map(toKebab);
   let schema: z.ZodObject<Record<string, z.ZodType>>;
 
-  // Use inputSchema directly for validation when available (bypasses a lossy
-  // Option[]→schema reconstruction, preserving refinements and
-  // transforms). Keys are normalized to kebab-case only for flag matching.
-  // Hidden fields (from keyMap) are excluded so they don't cause false
-  // validation failures.
+  // REASON: The command's own schema is used because rebuilding one from `Option[]` would lose its
+  // refinements and transforms.
   let originalShape: Record<string, z.ZodType> | undefined;
+  let flagAliases: Map<string, string> | undefined;
   if (command?.inputSchema instanceof z.ZodObject) {
     const input = command.inputSchema as z.ZodObject<Record<string, z.ZodType>>;
     originalShape = input.shape;
     schema = normalizeSchemaKeys(input, command.keyMap);
+    // REASON: A clash is the command author's mistake, so it goes to stderr. A returned warning
+    // would reject the user's valid input.
+    flagAliases = collectFlagAliases(
+      input,
+      command.keyMap,
+      [...DEFAULT_GLOBAL_FLAGS, ...(extraFlags ?? [])],
+      (name, key) =>
+        console.error(
+          `[flags] Warning: alias "${formatFlag(name)}" of "${key}" is already another flag — alias ignored`,
+        ),
+    );
   } else {
-    // No schema → only positionals are recognized. Positionals always carry a
-    // value, so default to a string when no explicit `type` is given (the
-    // boolean-flag default only makes sense for options).
+    // REASON: A positional always has a value, so an `arg` is supplied to make its default type a
+    // string instead of a boolean.
     const posShape: Record<string, z.ZodType> = {};
     for (const pos of positionals) {
       posShape[pos.flag] = inferOptionType({
@@ -731,7 +636,8 @@ export function validateCLICommandArgs(
   const { data, warnings } = parseCliArgs(
     mergeDefaultFlags(schema, extraFlags),
     args,
-    positionalKeys,
+    positionalKeysOf(command),
+    flagAliases,
   );
   return {
     data: originalShape ? restoreOriginalKeys(data, originalShape, command?.keyMap) : data,
@@ -740,17 +646,8 @@ export function validateCLICommandArgs(
 }
 
 /**
- * Build a Zod-powered args validator for a full CLI with many commands.
- *
- * Each command's options are converted to a Zod schema and used to validate
- * raw CLI argument tokens. Unknown command names fall through to the
- * top-level (empty validation).
- *
- * ```ts
- * const validate = buildCLICommandValidator(commands);
- * const result = validate("price", ["--timeframe", "5m"]);
- * // result.data → { timeframe: "5m" }
- * ```
+ * INFO: Returns a validator that looks up the command by name. An unknown name is validated as a
+ * command with no flags of its own.
  */
 export function buildCLICommandValidator(
   commands: CLICommand[],
@@ -767,34 +664,14 @@ export function buildCLICommandValidator(
 }
 
 /**
- * Flatten a set of commands into a single Zod object schema addressing the
- * whole bundle: a `command` field naming which command to run, plus every
- * command's `inputSchema` fields merged at the top level.
+ * INFO: Merges many commands into one schema: a `command` field that names the command to run, plus
+ * every command's fields. When commands share a field name, the last one wins.
  *
- * A caller invokes the bundle by naming one command and supplying that
- * command's args — as a positional (`bundle foo --target x`) or as a flag
- * (`bundle --command foo --target x`); `command` is a normal optional enum
- * field, so both forms parse through {@link parseCliArgs}. The positional form
- * requires passing `positionalKeys: ["command"]` to `parseCliArgs`.
+ * REASON: Every field is optional because only the chosen command's fields apply to a call.
+ * `validateCLICommandArgs` still enforces what that command requires.
  *
- * `command` is optional because an empty invocation carries no selector; it
- * must still validate so the consuming aiTool can render help. Naming a
- * command outside the bundle still fails validation.
- *
- * Because the flattened args span many commands but only the selected
- * command's args apply on any one call, **every merged arg is relaxed to
- * `.optional()`** — the schema is a permissive superset. Each command's true
- * required-ness is still enforced downstream by {@link validateCLICommandArgs}
- * against that command's own `inputSchema`. Same-named fields from different
- * commands collapse to one (last registration wins).
- *
- * The `command` field mirrors {@link inferOptionType}'s enum convention:
- * ≥2 names → `z.enum`, exactly 1 → `z.literal`, none → `z.string`.
- *
- * ```ts
- * const SkillSchema = createFlatCommandSchema(registry.all);
- * // → z.object({ command: z.enum(["foo","bar"]).optional(), target: z.string().optional() })
- * ```
+ * INFO: To accept `bundle foo` as well as `bundle --command foo`, pass `["command"]` as
+ * `positionalKeys` to `parseCliArgs`.
  */
 export function createFlatCommandSchema(
   commands: CLICommand[],
@@ -808,7 +685,6 @@ export function createFlatCommandSchema(
     if (!(cmd.inputSchema instanceof z.ZodObject)) continue;
     for (const [key, field] of Object.entries(cmd.inputSchema.shape)) {
       const f = field as z.ZodType;
-      // Avoid double-wrapping: only wrap if not already optional.
       args[key] = f instanceof z.ZodOptional ? f : f.optional();
     }
   }
@@ -820,15 +696,11 @@ export function createFlatCommandSchema(
         ? z.literal(names[0]!)
         : z.string();
 
-  // Spread the flattened args first so the `command` selector is set last and
-  // always wins — a command whose own inputSchema has a field named "command"
-  // cannot shadow the bundle selector.
+  // REASON: `command` comes last so a command's own field of that name cannot replace it.
   return z.object({
     ...args,
-    // Optional: an empty invocation (or a method call with its own params such
-    // as `--task`) carries no selector, and the consuming aiTool is expected to
-    // render help once validation passes — which it cannot do while a required
-    // selector rejects the call first. Naming a command still validates.
+    // REASON: An empty call names no command but must pass validation, so the `aiTool` can answer it
+    // with help.
     command: command.optional().describe("Which command in the bundle to run"),
   });
 }
@@ -839,21 +711,18 @@ export function createFlatCommandSchema(
  * must be added here too.
  */
 export interface AiToolContext {
-  /** Method name exactly as the caller passed it — raw, so a leading `*` and the casing survive. */
+  /** INFO: Name exactly as the caller typed it, including a leading `*` and its casing. */
   method: string;
-  /** Bare CLI command name (e.g. `skill`); undefined for MCP tool-call execution. */
+  /** INFO: CLI command name, e.g. `skill`; undefined when the call comes from an MCP tool. */
   command?: string;
 }
 
 /**
- * Split an aiTool call into its `command` and the remaining args: the `command`
- * selector in props when the bundle was called directly, otherwise the bare
- * command name Counter hands over in `props._ctx`. `_ctx` is stripped from the
- * returned args. Use as `const { command, ...args } = resolveAiToolCommand(props)`.
+ * INFO: Separates `command` from the other args and removes `_ctx`. An explicit `command` wins over
+ * the one in `_ctx`.
  *
- * When `options.defaultCommands` is provided, a resolved command matching one
- * of them is returned as `undefined`: cli-kit defaults (e.g. `skill`, `skills`,
- * `merge`) are not project commands and must take the empty-invocation path.
+ * REASON: Names in `defaultCommands`, such as `skill` or `merge`, give an undefined `command`
+ * because they are not project commands and must be handled like an empty call.
  */
 export function resolveAiToolCommand<
   T extends { command?: unknown; _ctx?: AiToolContext },
